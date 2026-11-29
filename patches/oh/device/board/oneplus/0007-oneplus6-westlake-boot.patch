@@ -7,7 +7,8 @@ Westlake's installer helper, and the Play services and Play Store hosts.
   it nothing runs.
 - It runs as root in the su domain (the domain Westlake's spawners have from the device shell), with a native
   token of APL system_core and START_ABILITIES_FROM_BACKGROUND / START_INVISIBLE_ABILITY: without the token,
-  `aa start` of the Play hosts from the service returned nothing.
+  `aa start` of the Play hosts from the service returned nothing. INSTALL_BUNDLE and GET_BUNDLE_INFO_PRIVILEGED let
+  the installer helper it starts install an app's bundle and read its uid and token (`bm install`, `bm dump`).
 - Processes started under init inherit SECBIT_KEEP_CAPS_LOCKED; Westlake's appspawn-x accepts that once its child
   has dropped every capability (westlake 9c06f10). Earlier spawners aborted every child here.
 
@@ -43,7 +44,7 @@ diff --git a/fajita/cfg/westlake.cfg b/fajita/cfg/westlake.cfg
 new file mode 100644
 --- /dev/null
 +++ b/fajita/cfg/westlake.cfg
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,35 @@
 +{
 +    "jobs": [
 +        {
@@ -72,7 +73,9 @@ new file mode 100644
 +            "apl": "system_core",
 +            "permission": [
 +                "ohos.permission.START_ABILITIES_FROM_BACKGROUND",
-+                "ohos.permission.START_INVISIBLE_ABILITY"
++                "ohos.permission.START_INVISIBLE_ABILITY",
++                "ohos.permission.INSTALL_BUNDLE",
++                "ohos.permission.GET_BUNDLE_INFO_PRIVILEGED"
 +            ]
 +        }
 +    ]
