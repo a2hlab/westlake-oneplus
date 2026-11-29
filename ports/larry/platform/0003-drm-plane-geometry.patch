@@ -1,0 +1,92 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_plane.h
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_plane.h
+@@ -15,6 +15,7 @@
+ 
+ #ifndef DRM_PLANE_H
+ #define DRM_PLANE_H
++#include <array>
+ #include <cinttypes>
+ #include <string>
+ #include <vector>
+@@ -38,6 +39,8 @@
+     explicit DrmPlane(drmModePlane &p);
+     virtual ~DrmPlane();
+     int32_t Init(DrmDevice &drmDevice);
++    int32_t SetClientGeometry(drmModeAtomicReqPtr request, uint32_t srcW, uint32_t srcH,
++        uint32_t dstW, uint32_t dstH) const;
+     uint32_t GetId() const
+     {
+         return mId;
+@@ -84,6 +87,7 @@
+     }
+ 
+ private:
++    std::array<uint32_t, 8> geometryProps_{};
+     uint32_t mId = 0;
+     uint32_t mPossibleCrtcs = 0;
+     uint32_t mPropFbId = 0;
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_plane.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_plane.cpp
+@@ -33,6 +33,13 @@
+     DISPLAY_LOGD();
+     int32_t ret;
+     DrmProperty prop;
++    const char *geometry[] = {"SRC_X", "SRC_Y", "SRC_W", "SRC_H", "CRTC_X", "CRTC_Y", "CRTC_W", "CRTC_H"};
++    for (size_t i = 0; i < geometryProps_.size(); ++i) {
++        if (drmDevice.GetPlaneProperty(*this, geometry[i], prop) != DISPLAY_SUCCESS) {
++            return DISPLAY_FAILURE;
++        }
++        geometryProps_[i] = prop.propId;
++    }
+     ret = drmDevice.GetPlaneProperty(*this, PROP_FBID, prop);
+     mPropFbId = prop.propId;
+     DISPLAY_CHK_RETURN((ret != DISPLAY_SUCCESS), DISPLAY_FAILURE, DISPLAY_LOGE("can not get plane fb id"));
+@@ -56,6 +63,21 @@
+     }
+     return DISPLAY_SUCCESS;
+ }
++int32_t DrmPlane::SetClientGeometry(drmModeAtomicReqPtr request, uint32_t srcW, uint32_t srcH,
++    uint32_t dstW, uint32_t dstH) const
++{
++    if (!srcW || !srcH || !dstW || !dstH || srcW > 0xffff || srcH > 0xffff) {
++        return DISPLAY_FAILURE;
++    }
++    // DRM source rectangles use 16.16 fixed point. CRTC rectangles are in pixels.
++    const uint64_t values[] = {0, 0, uint64_t(srcW) << 16, uint64_t(srcH) << 16, 0, 0, dstW, dstH};
++    for (size_t i = 0; i < geometryProps_.size(); ++i) {
++        if (drmModeAtomicAddProperty(request, GetId(), geometryProps_[i], values[i]) < 0) {
++            return DISPLAY_FAILURE;
++        }
++    }
++    return DISPLAY_SUCCESS;
++}
+ } // namespace OHOS
+ } // namespace HDI
+ } // namespace DISPLAY
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
+@@ -84,7 +84,14 @@
+     DISPLAY_LOGD("set the crtc planeId %{public}d, propId %{public}d, crtcId %{public}d", drmPlane.GetId(),
+         drmPlane.GetPropCrtcId(), mCrtc->GetId());
+     DISPLAY_CHK_RETURN((ret < 0), DISPLAY_FAILURE, DISPLAY_LOGE("set crtc id fialed errno : %{public}d", errno));
+-    return DISPLAY_SUCCESS;
++    auto buffer = layer.GetCurrentBuffer();
++    DrmMode mode;
++    if (!buffer || mConnector->GetModeFromId(mCrtc->GetActiveModeId(), mode) != DISPLAY_SUCCESS) {
++        return DISPLAY_FAILURE;
++    }
++    const auto timing = mode.GetModeInfoPtr();
++    return drmPlane.SetClientGeometry(pset, buffer->GetWidth(), buffer->GetHeight(),
++        timing->hdisplay, timing->vdisplay);
+ }
+ 
+ int32_t HdiDrmComposition::UpdateMode(std::unique_ptr<DrmModeBlock> &modeBlock, drmModeAtomicReq &pset)
+@@ -147,7 +154,7 @@
+         ret = ApplyPlane(*layer, *drmPlane, atomicReqPtr.Get());
+         if (ret != DISPLAY_SUCCESS) {
+             DISPLAY_LOGE("apply plane failed");
+-            break;
++            return ret;
+         }
+     }
+     ret = UpdateMode(modeBlock, *(atomicReqPtr.Get()));

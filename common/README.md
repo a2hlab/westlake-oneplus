@@ -14,6 +14,10 @@ The OnePlus 6 scripts ([`ports/enchilada/scripts`](../ports/enchilada/scripts)) 
 manifests (`01-sync.sh`, `verify-pins.sh`) and apply the patches (`03-apply-patches.sh`). They find this directory
 through `COMMON_DIR` in their `config.sh`; nothing in here is run by itself.
 
+The Nord N30 5G ([`ports/larry`](../ports/larry)) has no OpenHarmony product of its own: its system image is the
+image of this same build (product `fajita`), adapted afterwards, and its vendor image starts from this build's
+vendor image. So it depends on everything here without running any of it.
+
 ## What "shared" means here
 
 There is one OpenHarmony build: the community port's product `fajita`, with these patches. Its source pins and

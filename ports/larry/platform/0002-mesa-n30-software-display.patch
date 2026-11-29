@@ -1,0 +1,64 @@
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index 82f4628..3f39e0b 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -996,19 +996,37 @@ static const __DRIextension *ohos_swrast_image_loader_extensions[] = {
+    NULL,
+ };
+ 
++static bool
++ohos_is_n30_scanout_fd(int fd)
++{
++   uint64_t dumb = 0, prime = 0;
++   drmVersionPtr version = drmGetVersion(fd);
++   if (!version)
++      return false;
++   bool match = strcmp(version->name, "msm_drm") == 0;
++   drmFreeVersion(version);
++   return match && drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &dumb) == 0 && dumb &&
++          drmGetCap(fd, DRM_CAP_PRIME, &prime) == 0 &&
++          (prime & DRM_PRIME_CAP_IMPORT) && (prime & DRM_PRIME_CAP_EXPORT);
++}
++
+ static EGLBoolean
+ ohos_load_driver(_EGLDisplay *disp, bool swrast)
+ {
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
+ 
+-   if (disp->Options.Zink)
++   bool n30_scanout = swrast && !disp->Options.Zink &&
++                      ohos_is_n30_scanout_fd(dri2_dpy->fd_render_gpu);
++   if (n30_scanout)
++      dri2_dpy->driver_name = strdup("kms_swrast");
++   else if (disp->Options.Zink)
+       dri2_dpy->driver_name = strdup("zink");
+    else
+       dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
+    if (dri2_dpy->driver_name == NULL)
+       return false;
+ 
+-   if (swrast && !disp->Options.Zink) {
++   if (swrast && !n30_scanout && !disp->Options.Zink) {
+       /* Use kms swrast only with vgem / virtio_gpu.
+        * virtio-gpu fallbacks to software rendering when 3D features
+        * are unavailable since 6c5ab.
+@@ -1094,6 +1112,19 @@ ohos_open_device(_EGLDisplay *disp, bool swrast)
+    const unsigned node_type = swrast ? DRM_NODE_PRIMARY : DRM_NODE_RENDER;
+ #endif
+ 
++   if (swrast) {
++      int fd = loader_open_device("/dev/dri/renderD128");
++      if (fd >= 0) {
++         if (ohos_is_n30_scanout_fd(fd)) {
++            dri2_dpy->fd_render_gpu = fd;
++            if (ohos_probe_device(disp, true))
++               return EGL_TRUE;
++            dri2_dpy->fd_render_gpu = -1;
++         }
++         close(fd);
++      }
++   }
++
+    while (dev_list) {
+       if (!_eglDeviceSupports(dev_list, _EGL_DEVICE_DRM))
+          goto next;
