@@ -39,6 +39,7 @@ cc $QRTR -o sensors/out/ssc-probe sensors/ssc-probe.c $QRTR_SRC -lm
 cc -o sensors/out/sensor-client sensors/sensor-client.c -lohsensor
 cc -o tools/out/fbdump tools/fbdump.c
 cc -o tools/out/kgsl_probe tools/kgsl_probe.c
+cc -o tools/out/fbpaint tools/fbpaint.c
 cc -o audio/out/ohplay audio/test/ohplay.c -lohaudio -lm
 "$SDK/llvm/bin/llvm-strip" telephony/out/at-probe telephony/out/qmi-probe sensors/out/ssc-probe
 python3 misc/tests/mkkeys.py > /dev/null

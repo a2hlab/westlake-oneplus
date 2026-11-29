@@ -1,21 +1,22 @@
 /*
  * larry-touchd: keep the touch panel in step with the display on the OnePlus Nord N30 5G.
  *
- * 1. Display dark, panel powered.  The composer does not power the panel down (it shows no
- *    picture after the kernel re-initialises it, see the composer patch "keep panel powered"):
- *    "display off" is backlight 0 with the panel still scanning out, so the touch controller
+ * 1. Panel powered down and up again: the normal "display off" and "on".  The touch driver
+ *    suspends on a notification that the display driver sends itself when it disables the
+ *    panel.  The matching resume comes from dsi_display_oplus_set_power(), i.e. from the SDE
+ *    connector's "LP" property that Android's composer uses.  DPMS never reaches that
+ *    function, so after the panel comes back touch would stay suspended.  The display driver
+ *    offers the same notification from user space
+ *    (/sys/kernel/oplus_display/notify_panel_blank, "1" = unblank); it is sent on every DPMS
+ *    off -> on transition.
+ *
+ * 2. Display dark, panel powered: only with the composer's keep-powered switch
+ *    (/data/local/tmp/larry-panel-keep-powered, composer patches 0007 and 0008).  "Display
+ *    off" is then backlight 0 with the panel still scanning out, so the touch controller
  *    keeps reporting.  While the backlight is 0 this daemon holds the touch input device
  *    exclusively (EVIOCGRAB) and discards its events, so nothing reaches the system from a
  *    screen nobody can see.  The grab is taken between touches, so the input service never
  *    keeps a finger that went down before it.
- *
- * 2. Panel really powered down and up again (only when the composer is switched back to DPMS
- *    for debugging).  The touch driver suspends and resumes on a kernel notifier that the OPLUS
- *    display driver sends from dsi_display_oplus_set_power(), i.e. from the SDE connector's
- *    "LP" property that Android's composer uses.  DPMS never reaches that function, so after
- *    the panel comes back touch stays suspended.  The display driver offers the same
- *    notification from user space (/sys/kernel/oplus_display/notify_panel_blank, "1" =
- *    unblank); it is sent on every DPMS off -> on transition.
  *
  * Cost: three short sysfs reads ten times a second.
  */

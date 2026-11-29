@@ -4,7 +4,7 @@
   OH_ROOT=/path/to/oh/src build_composer.py SRC_DIR WORK_DIR RECIPE_DIR
 
 SRC_DIR     a copy of device/soc/qualcomm/sdm845/hardware/display/src/display_device with
-            this directory's composer patches applied (0001, 0003, 0004, 0005 and 0007)
+            this directory's composer patches applied (0001, 0003, 0004, 0005, 0007 and 0008)
 WORK_DIR    gets every output: objects, dependency files, ThinLTO cache and the library
 RECIPE_DIR  how the finished OpenHarmony 7.0 build compiled and linked this library:
               commands.json  the compilation database entries of its sources ("directory" is
