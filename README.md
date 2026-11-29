@@ -1,0 +1,39 @@
+# westlake-oneplus
+
+OpenHarmony on OnePlus phones, as the base for running [Westlake](https://github.com/a2hlab/westlake) (Android apps
+on OpenHarmony): what it takes to build the images we run and to put them on a phone. There is one directory per
+phone model and one for what the models share.
+
+| model | codename, SoC | OpenHarmony | start here |
+|---|---|---|---|
+| OnePlus 6 | `enchilada`, SDM845 | 7.0.0.38 with SceneBoard on this branch (`oh-7.0`); 6.1 on `main` | [ports/enchilada](ports/enchilada/README.md) |
+
+## Layout
+
+```
+common/                  shared by every model
+  manifests/             the OpenHarmony source trees, pinned commit by commit
+  patches/oh/            patches for OpenHarmony projects
+  patches/port-7.0/      the OnePlus 6/6T community port's own patches, rebased onto OpenHarmony 7.0
+ports/<codename>/        one phone model: kernel patches, build, install and boot scripts, tools, documents
+  enchilada/             OnePlus 6
+```
+
+- **`common/`** holds what does not depend on the phone in the hand: which OpenHarmony sources are built, and the
+  patches to them. [common/README.md](common/README.md) says what is in it, who uses it and what "shared" means
+  for the board files among those patches.
+- **`ports/<codename>/`** holds everything that is one model's own: its kernel, boot image, partition layout,
+  flashing, hardware bring-up and the record of how it was done. Each has a `README.md` with its status and its
+  instructions, and says where its commands are run from.
+- A new model gets a new `ports/<codename>/` directory and a row in the table above. It takes from `common/` what
+  it can use and keeps its own changes in its own directory.
+
+The `main` branch (OpenHarmony 6.1 for the OnePlus 6, and the Westlake runtime) still has the layout from before
+2026-11-29, with the OnePlus 6 files at the top of the repository.
+
+## Credits and licenses
+
+Built on [OpenHarmony](https://gitee.com/openharmony) (Apache-2.0), the OnePlus 6T community port at
+[gitee.com/ohos_port](https://gitee.com/ohos_port), the Linux kernel (GPL-2.0, the kernel patches are under the
+kernel's license) and AOSP `mkbootimg`. The patches here follow the licenses of the projects they apply to. Each
+model's README lists what else that port builds on.
