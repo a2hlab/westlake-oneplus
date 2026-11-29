@@ -1,0 +1,79 @@
+Start Westlake's boot service on the OnePlus 6: once boot completes, init runs westlake_boot, which starts the spawn
+router that starts an installed Android app when its icon is tapped (with no spawner running, as after every boot),
+Westlake's installer helper, and the Play services and Play Store hosts.
+
+- westlake.cfg goes to /vendor/etc/init. The service runs /data/local/tmp/a2hlab-installed/westlake-boot.sh, which
+  the phone's Westlake setup places with the router and the helper (westlake-oneplus westlake/ scripts); without
+  it nothing runs.
+- It runs as root in the su domain (the domain Westlake's spawners have from the device shell), with a native
+  token of APL system_core and START_ABILITIES_FROM_BACKGROUND / START_INVISIBLE_ABILITY: without the token,
+  `aa start` of the Play hosts from the service returned nothing.
+- Processes started under init inherit SECBIT_KEEP_CAPS_LOCKED; Westlake's appspawn-x accepts that once its child
+  has dropped every capability (westlake 9c06f10). Earlier spawners aborted every child here.
+
+diff --git a/fajita/cfg/BUILD.gn b/fajita/cfg/BUILD.gn
+--- a/fajita/cfg/BUILD.gn
++++ b/fajita/cfg/BUILD.gn
+@@ -77,6 +77,17 @@
+   install_enable = true
+ }
+ 
++# Westlake (Android apps on OH): after boot, the spawn router that starts an installed Android app when its icon is
++# tapped, Westlake's installer helper, and the Play services and Play Store hosts. The service runs
++# /data/local/tmp/a2hlab-installed/westlake-boot.sh, which the phone's Westlake setup places; without it, nothing runs.
++ohos_prebuilt_etc("westlake.cfg") {
++  source = "westlake.cfg"
++  relative_install_dir = "init"
++  part_name = "qualcomm_products"
++  install_images = [ chipset_base_dir ]
++  install_enable = true
++}
++
+ group("init_configs") {
+   deps = [
+     ":fstab.fajita",
+@@ -88,5 +99,6 @@
+     ":logdump.sh",
+     ":mount-data.sh",
+     ":modprobe",
++    ":westlake.cfg",
+   ]
+ }
+diff --git a/fajita/cfg/westlake.cfg b/fajita/cfg/westlake.cfg
+new file mode 100644
+--- /dev/null
++++ b/fajita/cfg/westlake.cfg
+@@ -0,0 +1,33 @@
++{
++    "jobs": [
++        {
++            "name": "param:bootevent.boot.completed=true",
++            "condition": "bootevent.boot.completed=true",
++            "cmds": [
++                "start westlake_boot"
++            ]
++        }
++    ],
++    "services": [
++        {
++            "name": "westlake_boot",
++            "path": [
++                "/system/bin/sh",
++                "/data/local/tmp/a2hlab-installed/westlake-boot.sh"
++            ],
++            "uid": "root",
++            "gid": [
++                "root",
++                "shell"
++            ],
++            "secon": "u:r:su:s0",
++            "start-mode": "condition",
++            "once": 1,
++            "apl": "system_core",
++            "permission": [
++                "ohos.permission.START_ABILITIES_FROM_BACKGROUND",
++                "ohos.permission.START_INVISIBLE_ABILITY"
++            ]
++        }
++    ]
++}
