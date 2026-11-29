@@ -1,0 +1,75 @@
+N30: tell pd-mapper where the DSP firmware descriptions are
+
+The downstream 5.4 kernel has no /sys/class/remoteproc, which is where pd-mapper looks up the
+firmware directory of each DSP.  The directories holding the *.jsn files are given as
+arguments instead (the image directory of the mounted modem partition).
+
+Applies to device/soc/qualcomm/sm8150/systemability/pd-mapper of the OpenHarmony tree
+(ohos_port device_soc_qualcomm, pinned in common/manifests/ohport.xml); build.sh applies it
+to a copy, the tree is not changed.
+
+--- a/pd-mapper/pd-mapper.c
++++ b/pd-mapper/pd-mapper.c
+@@ -194,6 +194,40 @@
+ }
+ 
+ #define FIRMWARE_BASE	"/lib/firmware/"
++
++/* N30 (downstream 5.4 kernel): there is no /sys/class/remoteproc to tell where the
++ * DSP firmware lives, so the directories holding the *.jsn files are given as
++ * arguments (the mounted modem partition's image directory). */
++static char **jsn_dirs;
++static int num_jsn_dirs;
++
++static int pd_enumerate_jsons_in_dirs(struct assoc *json_set)
++{
++	char json_path[PATH_MAX];
++	struct dirent *de;
++	size_t len;
++	DIR *dir;
++	int i;
++
++	for (i = 0; i < num_jsn_dirs; i++) {
++		dir = opendir(jsn_dirs[i]);
++		if (!dir) {
++			warn("Cannot open %s", jsn_dirs[i]);
++			continue;
++		}
++		while ((de = readdir(dir)) != NULL) {
++			len = strlen(de->d_name);
++			if (len < 5 || strcmp(&de->d_name[len - 4], ".jsn"))
++				continue;
++			if (snprintf(json_path, sizeof(json_path), "%s/%s", jsn_dirs[i],
++				     de->d_name) >= (int)sizeof(json_path))
++				continue;
++			assoc_set(json_set, json_path, NULL);
++		}
++		closedir(dir);
++	}
++	return 0;
++}
+ 
+ static int pd_enumerate_jsons(struct assoc *json_set)
+ {
+@@ -294,7 +328,10 @@
+ 
+ 	assoc_init(&json_set, 20);
+ 
+-	pd_enumerate_jsons(&json_set);
++	if (num_jsn_dirs)
++		pd_enumerate_jsons_in_dirs(&json_set);
++	else
++		pd_enumerate_jsons(&json_set);
+ 
+ 	assoc_foreach(jsn, NULL, &json_set, it) {
+ 		ret = pd_load_map(jsn);
+@@ -317,6 +354,9 @@
+ 	int ret;
+ 	int fd;
+ 
++	jsn_dirs = argv + 1;
++	num_jsn_dirs = argc - 1;
++
+ 	ret = pd_load_maps();
+ 	if (ret)
+ 		exit(1);

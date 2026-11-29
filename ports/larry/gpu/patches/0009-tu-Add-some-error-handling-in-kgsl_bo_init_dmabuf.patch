@@ -1,0 +1,38 @@
+From e1f8330581a7f5bceecabb5c4f0f0ead9b80d42b Mon Sep 17 00:00:00 2001
+From: Karmjit Mahil <karmjit.mahil@igalia.com>
+Date: Mon, 14 Sep 2026 15:00:26 +0100
+Subject: [PATCH 09/27] tu: Add some error handling in `kgsl_bo_init_dmabuf()`
+
+Signed-off-by: Karmjit Mahil <karmjit.mahil@igalia.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44552>
+
+(cherry picked from commit c4aa23ef9c74ad02383834843ac31560f13ec3df)
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index ac3ff4b..b686419 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -329,9 +329,16 @@ kgsl_bo_init_dmabuf(struct tu_device *dev,
+ 
+    ret = safe_ioctl(dev->physical_device->local_fd,
+                     IOCTL_KGSL_GPUOBJ_INFO, &info_req);
+-   if (ret)
++   if (ret) {
++      struct kgsl_gpumem_free_id free_req = {
++         .id = req.id,
++      };
++      safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID,
++                 &free_req);
++
+       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "Failed to get dma-buf info (%s)\n", strerror(errno));
++   }
+ 
+    struct tu_bo* bo = tu_device_lookup_bo(dev, req.id);
+    assert(bo && bo->gem_handle == 0);
+-- 
+2.53.0
+

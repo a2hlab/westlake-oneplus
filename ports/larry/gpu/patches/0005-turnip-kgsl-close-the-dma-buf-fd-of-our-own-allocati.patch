@@ -1,0 +1,94 @@
+From c39064a3e78a0bdb543e5338c80858e417389750 Mon Sep 17 00:00:00 2001
+From: Peng_Lx <chspenglx@gmail.com>
+Date: Wed, 22 Jul 2026 21:40:00 +0800
+Subject: [PATCH 05/27] turnip/kgsl: close the dma-buf fd of our own
+ allocations
+
+The three internal allocation paths -- dma-heap, ION and legacy ION --
+obtain a dma-buf fd from the allocator and hand it straight to
+tu_bo_init_dmabuf() as the function's return value.
+
+tu_bo_init_dmabuf() only borrows that fd: kgsl_bo_init_dmabuf() keeps a
+dup of its own in bo->shared_fd, and that dup is what kgsl_bo_finish()
+closes. Borrowing is the right contract for an imported dma-buf, where
+the fd belongs to the caller, but these three allocators created the fd
+themselves, so the reference they hold is never dropped.
+
+The result is that every internally allocated shareable BO leaks one
+dma-buf fd. kgsl_bo_finish() frees the KGSL handle and closes its dup,
+but the dma-buf refcount never reaches zero, so the memory stays
+allocated for the lifetime of the process.
+
+It is only reachable for exportable BOs, which makes it easy to miss:
+ordinary offscreen textures are unaffected. It shows up on a Wayland
+compositor, whose EGL window back buffers are exportable and are
+reallocated whenever Mesa trims the ones that went idle. Toggling the
+niri overview on an Adreno 830 (KGSL, 3840x2560 panel) leaked one
+37.5 MB buffer per toggle, growing without bound -- 80 toggles took
+dma-buf usage from 202 MB to 3956 MB. With this patch the same run stays
+flat at 202-239 MB, and the allocate/close ledger balances exactly.
+
+Fixes: 17c12a9924a0 ("turnip/kgsl: Support external memory via ION/DMABUF buffers")
+Cc: mesa-stable
+Signed-off-by: Peng_Lx <chspenglx@gmail.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/43136>
+
+(cherry picked from commit 9f955af118d0cdabae776d08e36f99f7aa92317b)
+[n30: adapted to 25.0.7, where tu_bo_init_dmabuf() takes no flags argument]
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 23 ++++++++++++++++++++---
+ 1 file changed, 20 insertions(+), 3 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 4457983..d815602 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -99,7 +99,16 @@ bo_init_new_dmaheap(struct tu_device *dev, struct tu_bo **out_bo, uint64_t size,
+                        "DMA_HEAP_IOCTL_ALLOC failed (%s)", strerror(errno));
+    }
+ 
+-   return tu_bo_init_dmabuf(dev, out_bo, -1, alloc.fd);
++   /* tu_bo_init_dmabuf() only borrows the fd: it keeps a dup of its own in
++    * bo->shared_fd, which is what kgsl_bo_finish() closes. That is correct for
++    * an imported dma-buf, whose fd belongs to the caller, but here the fd is
++    * ours and nobody else will ever drop it. Leaking it keeps the dma-buf
++    * alive after the BO is destroyed, so the memory is never reclaimed.
++    */
++   VkResult result = tu_bo_init_dmabuf(dev, out_bo, -1, alloc.fd);
++   close(alloc.fd);
++
++   return result;
+ }
+ 
+ static VkResult
+@@ -120,7 +129,11 @@ bo_init_new_ion(struct tu_device *dev, struct tu_bo **out_bo, uint64_t size,
+                        "ION_IOC_NEW_ALLOC failed (%s)", strerror(errno));
+    }
+ 
+-   return tu_bo_init_dmabuf(dev, out_bo, -1, alloc.fd);
++   /* See bo_init_new_dmaheap(): the fd is ours to close. */
++   VkResult result = tu_bo_init_dmabuf(dev, out_bo, -1, alloc.fd);
++   close(alloc.fd);
++
++   return result;
+ }
+ 
+ static VkResult
+@@ -162,7 +175,11 @@ bo_init_new_ion_legacy(struct tu_device *dev, struct tu_bo **out_bo, uint64_t si
+                        "ION_IOC_FREE failed (%s)", strerror(errno));
+    }
+ 
+-   return tu_bo_init_dmabuf(dev, out_bo, -1, share.fd);
++   /* See bo_init_new_dmaheap(): the fd is ours to close. */
++   VkResult result = tu_bo_init_dmabuf(dev, out_bo, -1, share.fd);
++   close(share.fd);
++
++   return result;
+ }
+ 
+ static VkResult
+-- 
+2.53.0
+

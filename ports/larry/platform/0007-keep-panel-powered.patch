@@ -1,0 +1,220 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_connector.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_connector.cpp
+@@ -113,6 +113,35 @@
+ int32_t DrmConnector::SetBrightness(uint32_t level)
+ {
+     DISPLAY_LOGI("set %{public}d", level);
++    int32_t ret = WriteBacklight(level);
++    if (ret == DISPLAY_SUCCESS) {
++        mBrightnessLevel = level;
++    }
++    return ret;
++}
++
++int32_t DrmConnector::ReadBacklight(uint32_t &level)
++{
++    unsigned raw = 0;
++    unsigned maxLevel = 0;
++    FILE *current = fopen("/sys/class/backlight/panel0-backlight/brightness", "r");
++    bool valid = current && fscanf(current, "%u", &raw) == 1;
++    if (current) fclose(current);
++    FILE *maximum = fopen("/sys/class/backlight/panel0-backlight/max_brightness", "r");
++    valid = maximum && fscanf(maximum, "%u", &maxLevel) == 1 && maxLevel > 0 && valid;
++    if (maximum) fclose(maximum);
++    if (!valid) {
++        return DISPLAY_FAILURE;
++    }
++    constexpr uint32_t hdiMaxBrightness = 255;
++    // Rounded up: a lit backlight never reads back as 0.
++    uint64_t scaled = (static_cast<uint64_t>(raw) * hdiMaxBrightness + maxLevel - 1) / maxLevel;
++    level = scaled > hdiMaxBrightness ? hdiMaxBrightness : static_cast<uint32_t>(scaled);
++    return DISPLAY_SUCCESS;
++}
++
++int32_t DrmConnector::WriteBacklight(uint32_t level)
++{
+     int32_t brFd = 0;
+     const int32_t buffer_size = 10;
+     char buffer[buffer_size];
+@@ -150,7 +179,6 @@
+     close(brFd);
+     if (written != bytes) return DISPLAY_FAILURE;
+ 
+-    mBrightnessLevel = level;
+     return DISPLAY_SUCCESS;
+ }
+ 
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_connector.h
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_connector.h
+@@ -102,6 +102,9 @@
+ 
+     int32_t GetBrightness(uint32_t& level);
+     int32_t SetBrightness(uint32_t level);
++    // The panel backlight itself, level 0..255 like SetBrightness, without the cached level of GetBrightness.
++    int32_t WriteBacklight(uint32_t level);
++    int32_t ReadBacklight(uint32_t &level);
+ 
+ private:
+     static void ConvertTypeToName(uint32_t type, std::string &name);
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_display.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_display.cpp
+@@ -19,6 +19,7 @@
+ #include <cerrno>
+ #include <memory>
+ #include <sys/ioctl.h>
++#include <unistd.h>
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
+ #include "display_buffer_vdi_impl.h"
+@@ -33,6 +34,16 @@
+ namespace HDI {
+ namespace DISPLAY {
+ using namespace OHOS::HDI::Display::Buffer::V1_0;
++// The N30's panel (NT36672C, video mode, DSC) shows a picture only in the state the bootloader leaves it in.
++// After the kernel has powered it down and initialised it again (DPMS off, then on), the DRM state, the
++// backlight and the scan-out buffer are all correct and the glass stays black until the next reboot.
++// Until that is understood the panel is never powered down: "display off" switches the backlight off and
++// leaves the panel scanning out, and larry-touchd keeps touches away from the system while the backlight is 0.
++// To debug the real power path create PANEL_DPMS_FILE: it is checked on every power request.
++static const char *PANEL_DPMS_FILE = "/data/local/tmp/larry-panel-dpms";
++static constexpr uint32_t MAX_BACKLIGHT = 255;
++static constexpr uint32_t DEFAULT_BACKLIGHT = 102;
++
+ DrmDisplay::DrmDisplay(std::shared_ptr<DrmConnector> connector, std::shared_ptr<DrmCrtc> crtc,
+     std::shared_ptr<DrmDevice> drmDevice)
+     : mDrmDevice(drmDevice), mConnector(connector), mCrtc(crtc)
+@@ -105,6 +116,11 @@
+ int32_t DrmDisplay::GetDisplayPowerStatus(DispPowerStatus *status)
+ {
+     DISPLAY_CHK_RETURN((status == nullptr), DISPLAY_NULL_PTR, DISPLAY_LOGE("status is nullptr"));
++    std::lock_guard<std::mutex> lock(mPowerMutex);
++    if (mPowerStatusSet) {
++        *status = mPowerStatus;
++        return DISPLAY_SUCCESS;
++    }
+     return ConvertToHdiPowerState(mConnector->GetDpmsState(), *status);
+ }
+ 
+@@ -124,7 +140,65 @@
+     if (ConvertToDrmPowerState(status, dpms) != DISPLAY_SUCCESS) {
+         return DISPLAY_PARAM_ERR;
+     }
+-    return mConnector->SetDpmsState(dpms);
++    std::lock_guard<std::mutex> lock(mPowerMutex);
++    const bool on = (dpms == DRM_MODE_DPMS_ON);
++    const bool keep = KeepPanelPowered();
++    int32_t ret = DISPLAY_SUCCESS;
++    if (on || keep) {
++        // The panel is on or stays on; only the backlight follows the request.
++        if (mConnector->GetDpmsState() != DRM_MODE_DPMS_ON) {
++            ret = mConnector->SetDpmsState(DRM_MODE_DPMS_ON);
++        }
++        if (ret == DISPLAY_SUCCESS) {
++            ret = SetPanelDark(!on);
++        }
++    } else {
++        ret = mConnector->SetDpmsState(dpms);
++    }
++    if (ret == DISPLAY_SUCCESS) {
++        mPowerStatus = status;
++        mPowerStatusSet = true;
++    }
++    DISPLAY_LOGI("power status %{public}u ret %{public}d: panel %{public}s, backlight %{public}s", status, ret,
++        keep ? "kept powered" : "follows dpms", mPanelDark ? "off" : "on");
++    return ret;
++}
++
++bool DrmDisplay::KeepPanelPowered() const
++{
++    return access(PANEL_DPMS_FILE, F_OK) != 0;
++}
++
++// Called with mPowerMutex held.
++int32_t DrmDisplay::SetPanelDark(bool dark)
++{
++    if (dark == mPanelDark) {
++        return DISPLAY_SUCCESS;
++    }
++    if (dark) {
++        uint32_t level = 0;
++        if (mVisibleBacklight == 0 && mConnector->ReadBacklight(level) == DISPLAY_SUCCESS) {
++            mVisibleBacklight = level;
++        }
++        int32_t ret = mConnector->WriteBacklight(0);
++        DISPLAY_CHK_RETURN((ret != DISPLAY_SUCCESS), ret, DISPLAY_LOGE("can not switch the backlight off"));
++        mPanelDark = true;
++        mBacklightPending = false;
++        return DISPLAY_SUCCESS;
++    }
++    uint32_t level = 0;
++    if (mBacklightPending) {
++        level = mPendingBacklight;
++    } else {
++        mConnector->GetBrightness(level);
++    }
++    if (level == 0) {
++        level = mVisibleBacklight != 0 ? mVisibleBacklight : DEFAULT_BACKLIGHT;
++    }
++    // Lit again even if this write fails, so that later backlight requests reach the panel.
++    mPanelDark = false;
++    mBacklightPending = false;
++    return mConnector->SetBrightness(level);
+ }
+ 
+ int32_t DrmDisplay::ConvertToHdiPowerState(uint32_t drmPowerState, DispPowerStatus &hdiPowerState)
+@@ -271,11 +345,29 @@
+ int32_t DrmDisplay::GetDisplayBacklight(uint32_t *value)
+ {
+     DISPLAY_CHK_RETURN((value == nullptr), DISPLAY_NULL_PTR, DISPLAY_LOGE("value is nullptr"));
++    std::lock_guard<std::mutex> lock(mPowerMutex);
++    if (mPanelDark && mBacklightPending) {
++        *value = mPendingBacklight;
++        return DISPLAY_SUCCESS;
++    }
+     return mConnector->GetBrightness(*value);
+ }
+ 
+ int32_t DrmDisplay::SetDisplayBacklight(uint32_t value)
+ {
++    std::lock_guard<std::mutex> lock(mPowerMutex);
++    if (value > MAX_BACKLIGHT) {
++        return DISPLAY_FAILURE;
++    }
++    if (value != 0) {
++        mVisibleBacklight = value;
++    }
++    if (mPanelDark) {
++        // Applied when the display is switched on again.
++        mPendingBacklight = value;
++        mBacklightPending = true;
++        return DISPLAY_SUCCESS;
++    }
+     return mConnector->SetBrightness(value);
+ }
+ } // namespace OHOS
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_display.h
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_display.h
+@@ -17,6 +17,7 @@
+ #define DRM_DISPLAY_H
+ #include <unordered_map>
+ #include <memory>
++#include <mutex>
+ #include "drm_connector.h"
+ #include "drm_crtc.h"
+ #include "drm_device.h"
+@@ -62,6 +63,15 @@
+     int32_t PushFirstFrame();
+     int32_t ConvertToHdiPowerState(uint32_t drmPowerState, DispPowerStatus &hdiPowerState);
+     int32_t ConvertToDrmPowerState(DispPowerStatus hdiPowerState, uint32_t &drmPowerState);
++    bool KeepPanelPowered() const;
++    int32_t SetPanelDark(bool dark);
++    std::mutex mPowerMutex;
++    bool mPowerStatusSet = false;
++    DispPowerStatus mPowerStatus = POWER_STATUS_ON;
++    bool mPanelDark = false;        // reported as off, panel still powered, backlight 0
++    bool mBacklightPending = false; // a level was set while the panel was dark
++    uint32_t mPendingBacklight = 0;
++    uint32_t mVisibleBacklight = 0; // last level other than 0
+     std::shared_ptr<DrmDevice> mDrmDevice;
+     std::shared_ptr<DrmConnector> mConnector;
+     std::shared_ptr<DrmCrtc> mCrtc;

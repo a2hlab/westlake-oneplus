@@ -1,0 +1,57 @@
+From 153f03183eb72c298ba4612b4feeb7a689f81adb Mon Sep 17 00:00:00 2001
+From: Faith Ekstrand <faith.ekstrand@collabora.com>
+Date: Thu, 10 Jul 2025 10:41:50 -0400
+Subject: [PATCH 26/27] zink: Clean up file descriptor closing in
+ export_dmabuf_semaphore()
+
+First, we handle the case where GetMemoryFdKHR fails.  This is unlikely
+and, if it's a Mesa driver it probably won't stomp the FD but we should
+be extra careful.  Then, we can close the dma-buf file immediately after
+we call drmIoctl() on it, ensuring we don't leak the dma-buf file
+descriptor if drmIoctl() fails.  If ImportSemaphoreFdKHR() fails, then
+we need to clean up the sync file.
+
+Fixes: d4f8ad27f2d7 ("zink: handle implicit sync for dmabufs")
+Reviewed-by: Mike Blumenkrantz <michael.blumenkrantz@gmail.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/36048>
+
+(cherry picked from commit de4224a57cc8dcbf104867d44e6bc0ddf8d66933)
+---
+ src/gallium/drivers/zink/zink_screen.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 67cc0ca..c1289fc 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -2383,7 +2383,8 @@ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
+       fd_info.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR;
+       fd_info.memory = zink_bo_get_mem(res->obj->bo);
+       fd_info.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+-      VKSCR(GetMemoryFdKHR)(screen->dev, &fd_info, &fd);
++      if (VKSCR(GetMemoryFdKHR)(screen->dev, &fd_info, &fd) != VK_SUCCESS)
++         fd = -1;
+    }
+ 
+    if (unlikely(fd < 0)) {
+@@ -2392,6 +2393,7 @@ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
+    }
+ 
+    int ret = drmIoctl(fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &export);
++   close(fd);
+    if (ret) {
+       if (errno == ENOTTY || errno == EBADF || errno == ENOSYS) {
+          assert(!"how did this fail?");
+@@ -2412,8 +2414,8 @@ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
+       .fd = export.fd,
+    };
+    bool success = VKSCR(ImportSemaphoreFdKHR)(screen->dev, &sdi) == VK_SUCCESS;
+-   close(fd);
+    if (!success) {
++      close(export.fd);
+       VKSCR(DestroySemaphore)(screen->dev, sem, NULL);
+       return VK_NULL_HANDLE;
+    }
+-- 
+2.53.0
+

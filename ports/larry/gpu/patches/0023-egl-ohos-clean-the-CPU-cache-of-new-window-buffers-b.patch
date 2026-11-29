@@ -1,0 +1,157 @@
+From d999dc51f6344ecdc224571375510a7ff724333a Mon Sep 17 00:00:00 2001
+From: n30-gpu <n30-gpu@localhost>
+Date: Sun, 29 Nov 2026 09:26:25 +0000
+Subject: [PATCH 23/27] egl/ohos: clean the CPU cache of new window buffers
+ before the GPU draws
+
+On the N30 the GPU (Adreno, through KGSL) renders into window buffers that
+another device allocated: dumb buffers of the display driver (msm_drm). The
+kernel zeroes their pages through its cacheable mapping and hands them out
+without flushing the CPU cache, and the dma-buf import path does not sync
+either (DMA_ATTR_SKIP_CPU_SYNC). The dirty lines of zeroes are written to
+memory whenever the cache evicts them - also after the GPU, which is not
+cache coherent, has rendered the first frame into the buffer.
+
+Measured on the phone with tests/window_surface.c: the first frame drawn
+into a freshly allocated 1080x2400 buffer had 16 to 22424 wrong pixels, all
+zero, in runs that start on 64-byte boundaries of the buffer (cache lines);
+later frames into the same buffer were correct. 10 of 10 runs failed without
+this change, 8 of 8 pass with it.
+
+When a window buffer is dequeued for the first time in this process (buffers
+are recognised by the inode of their dma-buf), map it and clean the cache
+over it (dc cvac). This costs about 3.6 ms once per 10 MB buffer. Only done
+for the GPU (zink) screen; MESA_OHOS_CLEAN_NEW_BUFFERS=0 disables it. The
+proper fix is in the kernel: msm_drm should flush newly allocated pages.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ src/egl/drivers/dri2/platform_ohos.c | 91 ++++++++++++++++++++++++++++
+ 1 file changed, 91 insertions(+)
+
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index ab55915..b93a27a 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -41,11 +41,15 @@
+ #include <string.h>
+ #include <xf86drm.h>
+ #include <drm-uapi/drm_fourcc.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
+ #include <sys/types.h>
+ 
+ #include "util/compiler.h"
+ #include "util/libsync.h"
+ #include "util/os_file.h"
++#include "util/simple_mtx.h"
++#include "util/u_debug.h"
+ 
+ #include "main/glconfig.h"
+ #include "egl_dri2.h"
+@@ -237,15 +241,102 @@ close_in_fence_fd(struct dri2_egl_surface *dri2_surf)
+    dri2_surf->in_fence_fd = -1;
+ }
+ 
++/* On the N30 the GPU (Adreno, through KGSL) is not the device that allocates
++ * window buffers: those are dumb buffers of the display driver (msm_drm). The
++ * kernel zeroes their pages through its own cacheable mapping and hands them
++ * out without flushing the CPU cache. The dirty lines of zeroes reach memory
++ * whenever the cache evicts them, which can be after the GPU - not cache
++ * coherent, it writes straight to memory - has rendered the first frame into
++ * the buffer: the frame then shows 64-byte runs of zeroes.
++ *
++ * Until the kernel flushes those pages itself, clean the CPU cache over a
++ * window buffer before this process renders into it with the GPU for the first
++ * time. A buffer is recognised by the inode of its dma-buf, which is unique
++ * per buffer; the table is per process and only has to remember live buffers.
++ * MESA_OHOS_CLEAN_NEW_BUFFERS=0 turns this off.
++ */
++#if defined(__aarch64__)
++#define OHOS_CLEAN_SLOTS 64
++static simple_mtx_t ohos_clean_mtx = SIMPLE_MTX_INITIALIZER;
++static uint64_t ohos_cleaned_ino[OHOS_CLEAN_SLOTS];
++static unsigned ohos_cleaned_next;
++
++static bool
++ohos_buffer_seen(int fd)
++{
++   struct stat sb;
++   bool seen = false;
++
++   /* Without an identity, do not end up cleaning on every frame. */
++   if (fstat(fd, &sb) || !sb.st_ino)
++      return true;
++
++   simple_mtx_lock(&ohos_clean_mtx);
++   for (unsigned i = 0; i < OHOS_CLEAN_SLOTS && !seen; i++)
++      seen = ohos_cleaned_ino[i] == sb.st_ino;
++   if (!seen) {
++      ohos_cleaned_ino[ohos_cleaned_next] = sb.st_ino;
++      ohos_cleaned_next = (ohos_cleaned_next + 1) % OHOS_CLEAN_SLOTS;
++   }
++   simple_mtx_unlock(&ohos_clean_mtx);
++
++   return seen;
++}
++
++static void
++ohos_clean_new_buffer(struct ANativeWindowBuffer *buf)
++{
++   static int enabled = -1;
++   BufferHandle *handle = GetBufferHandleFromNative(buf);
++
++   if (enabled < 0)
++      enabled = debug_get_bool_option("MESA_OHOS_CLEAN_NEW_BUFFERS", true);
++   if (!enabled || !handle || handle->fd < 0 || handle->size <= 0 ||
++       ohos_buffer_seen(handle->fd))
++      return;
++
++   void *map = mmap(NULL, handle->size, PROT_READ | PROT_WRITE, MAP_SHARED,
++                    handle->fd, 0);
++   if (map == MAP_FAILED)
++      map = mmap(NULL, handle->size, PROT_READ, MAP_SHARED, handle->fd, 0);
++   if (map == MAP_FAILED) {
++      _eglLog(_EGL_WARNING, "cannot map a new window buffer to clean its cache");
++      return;
++   }
++
++   uint64_t ctr;
++   __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++   const uintptr_t line = (uintptr_t)4 << ((ctr >> 16) & 0xf);
++   const uintptr_t end = (uintptr_t)map + handle->size;
++
++   for (uintptr_t addr = (uintptr_t)map; addr < end; addr += line)
++      __asm__ volatile("dc cvac, %0" : : "r"(addr) : "memory");
++   __asm__ volatile("dsb ish" : : : "memory");
++
++   munmap(map, handle->size);
++}
++#else
++static void
++ohos_clean_new_buffer(struct ANativeWindowBuffer *buf)
++{
++}
++#endif
++
+ static EGLBoolean
+ ohos_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
+ {
++   struct dri2_egl_display *dri2_dpy =
++      dri2_egl_display(dri2_surf->base.Resource.Display);
+    int fence_fd;
+ 
+    if (ANativeWindow_dequeueBuffer(dri2_surf->window, &dri2_surf->buffer,
+                                    &fence_fd))
+       return EGL_FALSE;
+ 
++   /* Only the GPU (zink) screen has no DRM fd. */
++   if (dri2_dpy->kopper && dri2_dpy->fd_render_gpu < 0)
++      ohos_clean_new_buffer(dri2_surf->buffer);
++
+    close_in_fence_fd(dri2_surf);
+ 
+    validate_fence_fd(fence_fd);
+-- 
+2.53.0
+

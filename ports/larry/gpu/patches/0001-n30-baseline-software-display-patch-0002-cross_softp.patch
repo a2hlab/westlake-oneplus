@@ -1,0 +1,253 @@
+From 4f292f7b82f1f186b1a93b382e63b30c3442f9b8 Mon Sep 17 00:00:00 2001
+From: n30-gpu <n30-gpu@localhost>
+Date: Sun, 29 Nov 2026 08:41:35 +0000
+Subject: [PATCH 01/27] n30 baseline: software display patch (0002) +
+ cross_softpipe.py, as deployed
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ ohos/cross_softpipe.py               | 167 +++++++++++++++++++++++++++
+ src/egl/drivers/dri2/platform_ohos.c |  35 +++++-
+ 2 files changed, 200 insertions(+), 2 deletions(-)
+ create mode 100644 ohos/cross_softpipe.py
+
+diff --git a/ohos/cross_softpipe.py b/ohos/cross_softpipe.py
+new file mode 100644
+index 0000000..646a0c6
+--- /dev/null
++++ b/ohos/cross_softpipe.py
+@@ -0,0 +1,167 @@
++#!/usr/bin/env python3
++# -*- coding: utf-8 -*-
++#
++# Copyright (c) 2026 Eclipse Oniro for OpenHarmony contributors.
++# SPDX-License-Identifier: MIT
++#
++# Generate the meson cross file and the pkg-config set for the Oniro emulator
++# Mesa build (llvmpipe/softpipe/virgl on OpenHarmony), for either architecture.
++#
++# meson_cross_process86.py does the same for x86_64 with diemit's prebuilt LLVM
++# list; this generator takes the target architecture and an LLVM library
++# directory (a static LLVM built for <arch>-linux-ohos, e.g. by the Oniro
++# device/soc build_llvm.sh) and links every libLLVM*.a in it, so the list
++# never goes stale. meson already wraps the link arguments in one
++# --start-group/--end-group (lld rejects a nested one), which resolves the
++# order between the archives.
++#
++# Usage: meson_cross_process_oniro.py <ohos root> <product> <arch> <llvm lib dir>
++#   arch: arm64 | x86_64
++# Writes thirdparty/mesa3d/cross_file and thirdparty/mesa3d/pkgconfig/*.pc
++# relative to the current directory (the product's out/ directory).
++
++import os
++import re
++import sys
++
++ARCHES = {
++    'arm64': ('aarch64-linux-ohosmusl', 'aarch64-linux-ohos', 'aarch64', 'armv8'),
++    'x86_64': ('x86_64-linux-ohosmusl', 'x86_64-linux-ohos', 'x86_64', 'x86_64'),
++}
++
++CROSS_FILE = '''
++[built-in options]
++
++c_args = [
++    '--target=@TARGET@',
++    '--sysroot=@SYSROOT@',
++    '-fno-emulated-tls',
++    '-fPIC',
++    '-g',
++    '-O2',
++    '-D_FORTIFY_SOURCE=2',
++    '-fstack-protector-all',
++    ]
++
++cpp_args = [
++    '--target=@TARGET@',
++    '--sysroot=@SYSROOT@',
++    '-fno-emulated-tls',
++    '-fPIC',
++    '-g',
++    '-O2',
++    '-D_FORTIFY_SOURCE=2',
++    '-fstack-protector-all',
++    ]
++
++c_link_args = [
++    '--target=@TARGET@',
++    '-fPIC',
++    '--sysroot=@SYSROOT@',
++    '-L@SYSROOT@/usr/lib/@LIBTRIPLE@',
++    '-L@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/lib/clang/current/lib/@LIBTRIPLE@',
++    '-L@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/lib/@LIBTRIPLE@/c++',
++    '--rtlib=compiler-rt',
++    ]
++
++cpp_link_args = [
++    '--target=@TARGET@',
++    '--sysroot=@SYSROOT@',
++    '-L@SYSROOT@/usr/lib/@LIBTRIPLE@',
++    '-L@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/lib/clang/current/lib/@LIBTRIPLE@',
++    '-L@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/lib/@LIBTRIPLE@/c++',
++    '-fPIC',
++    '-Wl,--exclude-libs=libunwind_llvm.a',
++    '-Wl,--exclude-libs=libc++_static.a',
++    '-Wl,--warn-shared-textrel',
++    '--rtlib=compiler-rt',
++    '-L@LLVMLIB@',
++@LLVMLIBS@
++    ]
++
++[binaries]
++ar = '@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/bin/llvm-ar'
++c = ['ccache', '@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/bin/clang']
++cpp = ['ccache', '@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/bin/clang++']
++c_ld = 'lld'
++cpp_ld = 'lld'
++strip = '@ROOT@/prebuilts/clang/ohos/linux-x86_64/llvm/bin/llvm-strip'
++llvm-config = '@LLVMCONFIG@'
++pkg-config = '/usr/bin/pkg-config'
++
++[host_machine]
++system = 'linux'
++cpu_family = '@CPUFAMILY@'
++cpu = '@CPU@'
++endian = 'little'
++'''
++
++
++def generate_cross_file(root, product, arch, llvm_lib_dir, llvm_config):
++    target, libtriple, cpu_family, cpu = ARCHES[arch]
++    sysroot = os.path.join(root, 'out', product, 'obj', 'third_party', 'musl')
++    libs = sorted(f for f in os.listdir(llvm_lib_dir)
++                  if f.startswith('libLLVM') and f.endswith('.a'))
++    llvm_libs = '\n'.join("    '-l%s'," % f[3:-2] for f in libs)
++    content = CROSS_FILE
++    for key, val in (('@TARGET@', target), ('@LIBTRIPLE@', libtriple),
++                     ('@SYSROOT@', sysroot), ('@ROOT@', root),
++                     ('@LLVMLIB@', llvm_lib_dir), ('@LLVMLIBS@', llvm_libs),
++                     ('@LLVMCONFIG@', llvm_config),
++                     ('@CPUFAMILY@', cpu_family), ('@CPU@', cpu)):
++        content = content.replace(key, val)
++    os.makedirs('thirdparty/mesa3d', exist_ok=True)
++    with open('thirdparty/mesa3d/cross_file', 'w') as f:
++        f.write(content)
++
++
++# Prebuilt archives in this directory that exist for x86_64 only. Both are
++# optional for the emulator build (SPIR-V validation in vtn; CLC is off), so
++# other architectures go without them.
++X86_64_ONLY_PC = ('SPIRV-Tools.pc', 'LLVMSPIRVLib.pc')
++
++
++def generate_pc_files(root, product, arch):
++    template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)),
++                                'pkgconfig_template')
++    os.makedirs('thirdparty/mesa3d/pkgconfig', exist_ok=True)
++    for name in os.listdir(template_dir):
++        path = os.path.join(template_dir, name)
++        if os.path.isdir(path):
++            continue
++        if arch != 'x86_64' and name in X86_64_ONLY_PC:
++            stale = os.path.join('thirdparty/mesa3d/pkgconfig', name)
++            if os.path.exists(stale):
++                os.remove(stale)
++            continue
++        with open(path) as f:
++            content = f.read()
++        content = content.replace('ohos_project_directory_stub', root)
++        content = content.replace('ohos-arm-release', product)
++        if name == 'expat.pc':
++            content = content.replace('skia_folder_stub', 'skia/m133')
++            content = content.replace('expat_lib_stub', 'expatm133')
++        if name == 'libqos.pc':
++            # The template points at the arm64 SDK sysroot; link the product's
++            # own libqos instead.
++            content = re.sub(r'^libdir=.*$',
++                             'libdir=${ohos_project_dir}/out/' + product +
++                             '/resourceschedule/qos_manager',
++                             content, flags=re.M)
++        with open(os.path.join('thirdparty/mesa3d/pkgconfig', name), 'w') as f:
++            f.write(content)
++
++
++def main():
++    if len(sys.argv) != 6:
++        sys.exit('usage: meson_cross_process_oniro.py <ohos root> <product> '
++                 '<arm64|x86_64> <llvm lib dir> <llvm-config>')
++    root, product, arch, llvm_lib_dir, llvm_config = sys.argv[1:]
++    if arch not in ARCHES:
++        sys.exit('unknown arch ' + arch)
++    generate_cross_file(root, product.lower(), arch, llvm_lib_dir, llvm_config)
++    generate_pc_files(root, product.lower(), arch)
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index 82f4628..3f39e0b 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -996,19 +996,37 @@ static const __DRIextension *ohos_swrast_image_loader_extensions[] = {
+    NULL,
+ };
+ 
++static bool
++ohos_is_n30_scanout_fd(int fd)
++{
++   uint64_t dumb = 0, prime = 0;
++   drmVersionPtr version = drmGetVersion(fd);
++   if (!version)
++      return false;
++   bool match = strcmp(version->name, "msm_drm") == 0;
++   drmFreeVersion(version);
++   return match && drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &dumb) == 0 && dumb &&
++          drmGetCap(fd, DRM_CAP_PRIME, &prime) == 0 &&
++          (prime & DRM_PRIME_CAP_IMPORT) && (prime & DRM_PRIME_CAP_EXPORT);
++}
++
+ static EGLBoolean
+ ohos_load_driver(_EGLDisplay *disp, bool swrast)
+ {
+    struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
+ 
+-   if (disp->Options.Zink)
++   bool n30_scanout = swrast && !disp->Options.Zink &&
++                      ohos_is_n30_scanout_fd(dri2_dpy->fd_render_gpu);
++   if (n30_scanout)
++      dri2_dpy->driver_name = strdup("kms_swrast");
++   else if (disp->Options.Zink)
+       dri2_dpy->driver_name = strdup("zink");
+    else
+       dri2_dpy->driver_name = loader_get_driver_for_fd(dri2_dpy->fd_render_gpu);
+    if (dri2_dpy->driver_name == NULL)
+       return false;
+ 
+-   if (swrast && !disp->Options.Zink) {
++   if (swrast && !n30_scanout && !disp->Options.Zink) {
+       /* Use kms swrast only with vgem / virtio_gpu.
+        * virtio-gpu fallbacks to software rendering when 3D features
+        * are unavailable since 6c5ab.
+@@ -1094,6 +1112,19 @@ ohos_open_device(_EGLDisplay *disp, bool swrast)
+    const unsigned node_type = swrast ? DRM_NODE_PRIMARY : DRM_NODE_RENDER;
+ #endif
+ 
++   if (swrast) {
++      int fd = loader_open_device("/dev/dri/renderD128");
++      if (fd >= 0) {
++         if (ohos_is_n30_scanout_fd(fd)) {
++            dri2_dpy->fd_render_gpu = fd;
++            if (ohos_probe_device(disp, true))
++               return EGL_TRUE;
++            dri2_dpy->fd_render_gpu = -1;
++         }
++         close(fd);
++      }
++   }
++
+    while (dev_list) {
+       if (!_eglDeviceSupports(dev_list, _EGL_DEVICE_DRM))
+          goto next;
+-- 
+2.53.0
+

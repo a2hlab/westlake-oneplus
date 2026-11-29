@@ -1,0 +1,41 @@
+From e65bc64b01f77c3b02bfdbf445b153205b600f3f Mon Sep 17 00:00:00 2001
+From: Emma Anholt <anholt@igalia.com>
+Date: Tue, 1 Sep 2026 11:52:16 -0700
+Subject: [PATCH 06/27] tu/kgsl: Fix double-close on load failure.
+
+The caller closes the fd for us on any failure.
+
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44152>
+
+(cherry picked from commit c96b2e4c5667176c01d502ccafc82121fc18231e)
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 5 +----
+ 1 file changed, 1 insertion(+), 4 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index d815602..65f18b8 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1454,10 +1454,8 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+    struct tu_physical_device *device = (struct tu_physical_device *)
+       vk_zalloc(&instance->vk.alloc, sizeof(*device), 8,
+                 VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+-   if (!device) {
+-      close(fd);
++   if (!device)
+       return vk_error(instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+-   }
+ 
+    static const char dma_heap_path[] = "/dev/dma_heap/system";
+    static const char ion_path[] = "/dev/ion";
+@@ -1595,7 +1593,6 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+ 
+ fail:
+    vk_free(&instance->vk.alloc, device);
+-   close(fd);
+    if (dma_fd >= 0)
+       close(dma_fd);
+    return result;
+-- 
+2.53.0
+

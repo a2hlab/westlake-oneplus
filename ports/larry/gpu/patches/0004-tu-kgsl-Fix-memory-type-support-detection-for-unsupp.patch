@@ -1,0 +1,45 @@
+From 3e77ba6b5ecbb36c4e928c87662ae0f61162a849 Mon Sep 17 00:00:00 2001
+From: Valentine Burley <valentine.burley@collabora.com>
+Date: Fri, 22 May 2026 16:06:41 +0200
+Subject: [PATCH 04/27] tu/kgsl: Fix memory type support detection for
+ unsupported flags
+
+Stops incorrectly assuming cached-coherent memory is supported on
+hardware that does not support it, such as a610 and a619-holi.
+
+Fixes: 5a594109623 ("turnip: add cached and cached-coherent memory types")
+Signed-off-by: Valentine Burley <valentine.burley@collabora.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/41761>
+
+(cherry picked from commit 7395ae7494de5365fbf1ab78dd6b4c2e98a07c55)
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index d109c70..4457983 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -422,11 +422,18 @@ kgsl_is_memory_type_supported(int fd, uint32_t flags)
+       return false;
+    }
+ 
++   /* The kernel echoes back the *actual* flags it used. Some KGSL
++    * versions silently strip unsupported flags (e.g. IOCOHERENT on
++    * GPUs that lack IO-coherence) instead of failing the ioctl.
++    * Detect this by checking the requested bits are still present.
++    */
++   bool supported = (req_alloc.flags & flags) == flags;
++
+    struct kgsl_gpumem_free_id req_free = { .id = req_alloc.id };
+ 
+    safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req_free);
+ 
+-   return true;
++   return supported;
+ }
+ 
+ enum kgsl_syncobj_state {
+-- 
+2.53.0
+

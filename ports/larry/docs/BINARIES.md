@@ -1,0 +1,221 @@
+# Binaries of the Nord N30 port
+
+This repository holds text only: no image, executable, library, firmware file or vendor
+blob is committed. This page lists every binary the port puts on the phone, the source it
+is built from, the script that builds it and what that build needs from outside the
+repository. The last two sections list what the port uses from the phone itself without
+copying it, and what was left out of the repository.
+
+Paths are relative to `ports/larry/` unless they start with `common/`.
+
+The hashes are the first 12 hex digits of the SHA-256 of the file inside the vendor image
+that is on the phone since 2026-11-29 (`vendor-bridge6-plane-detach.img`, SHA-256
+`692ff288…ab904f`; images are kept outside the repository). All but the composer's were
+read from the image before it (`vendor-bridge5-keep-powered.img`, `4cfb90be…1bb266`), from
+which this one was made by replacing the composer library alone.
+
+**Rebuilt: identical** means: built on 2026-11-29 from a copy of this directory with the
+scripts as committed (OpenHarmony native SDK 26.0.0.105, API 26, clang 15.0.4, on macOS)
+and compared byte for byte with the file in that image. The NDK builds were run a second
+time from the committed layout (`ports/larry` beside `common`), with the same result. The
+composer was rebuilt on the build machine, with the OpenHarmony tree's own compiler.
+
+## What the builds need
+
+| Variable | What it names | Used by |
+|---|---|---|
+| `OHOS_NDK` | an OpenHarmony native SDK: the directory with `llvm/` and `sysroot/` | `build-ndk.sh` and every script it calls |
+| `OH_ROOT` | the OpenHarmony 7.0 source tree whose `out/fajita` holds the finished build (the OnePlus 6 product: see [`common/README.md`](../../../common/README.md)) | `audio/build_adapter.py`, `sensors/build_oh.py`, `misc/build_oh.py`, `bt/ohtest/build_ohtest.py`, `platform/build_composer.py`, `gpu/build-gpu.sh`; the NDK builds read two directories of it (next rows) |
+| `KERNEL_SRC` | the phone's kernel source (the revision is in [`codex-bringup-record.md`](codex-bringup-record.md)) | `bridge/qcom-daemons/build.sh`: `drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.[ch]` |
+| `QCOM_SRC` | optional, default `$OH_ROOT/device/soc/qualcomm/sm8150/systemability`: the sources of `qrtr`, `pd-mapper`, `rmtfs` and `tqftpserv` as the OpenHarmony tree carries them | `bridge/qcom-daemons/build.sh`, `gnss/build.sh`, `build-ndk.sh` |
+| `ATH10K_SRC` | optional, default `$KERNEL_SRC/drivers/net/wireless/ath/ath10k` | `bridge/qcom-daemons/build.sh` |
+| `GNSS_HDI_INCLUDE` | optional, default `$OH_ROOT/drivers/peripheral/location/gnss/hdi_service` (one header, `location_vendor_lib.h`) | `gnss/build.sh` |
+
+`./build-ndk.sh` runs every build that needs only the NDK and those three source
+directories. The five builds that compile against the finished OpenHarmony build run where
+that tree is; each script's first lines say how.
+
+## 1. The bridge layer of the vendor image
+
+`vendor/stage-binaries.sh` copies the files below from the build outputs into
+`vendor/stage/`; `vendor/build_vendor.py BASE.img OUT.img` writes everything in
+`vendor/stage/` into a copy of the base vendor image. The scripts and configuration files
+of the same layer are text and are in `vendor/stage/` already.
+
+| In the image | Bytes | SHA-256 | Built from | Built by | Rebuilt |
+|---|---|---|---|---|---|
+| `/vendor/bin/pd-mapper` | 36032 | `8b1112749806` | `$QCOM_SRC/pd-mapper` with `bridge/qcom-daemons/larry/pd-mapper-jsn-dirs.patch`, plus `larry/linebuf.c` | `bridge/qcom-daemons/build.sh` | **differs**, see below |
+| `/vendor/bin/rmtfs` | 29968 | `fd895b57d865` | `$QCOM_SRC/rmtfs` (`rmtfs.c`, `qmi_rmtfs.c`, `util.c`) with `larry/rmtfs_sharedmem_uio.c`, `rmtfs_rproc_subsys.c`, `rmtfs_storage.c` in place of the upstream files of those three parts | same | identical |
+| `/vendor/bin/tqftpserv` | 22240 | `9c144057b7a5` | `$QCOM_SRC/tqftpserv/tqftpserv.c` through `larry/make_tqftpserv.py`, plus `larry/tqftpserv_translate.c` | same | identical |
+| `/vendor/bin/larry-wlfw` | 33016 | `dd5d45f5a38e` | `bridge/qcom-daemons/wlfw/larry-wlfw.c`, `$ATH10K_SRC/qmi_wlfw_v01.c` | same | identical |
+| `/vendor/bin/qrtr-lookup` | 18664 | `25178b46662d` | `$QCOM_SRC/qrtr/src/lookup.c` | same | identical |
+| `/vendor/bin/larry-touchd` | 16992 | `12b57792ac98` | `vendor/src/larry-touchd.c` | `build-ndk.sh` | identical |
+| `/vendor/bin/larry-clock` | 11504 | `8d5691193437` | `misc/timekeep/larry_clock.c` | `misc/build_ndk.sh` | identical |
+| `/vendor/bin/loc-probe` | 17160 | `46e364dcba1c` | `gnss/loc-probe.c` | `gnss/build.sh` | identical |
+| `/vendor/bin/ssc-probe` | 20000 | `1e94272453a9` | `sensors/ssc-probe.c` | `build-ndk.sh` | identical |
+| `/vendor/bin/at-probe` | 7304 | `d1469920dd84` | `telephony/at-probe.c` | `build-ndk.sh` | identical |
+| `/vendor/bin/qmi-probe` | 15048 | `e4a77b7a9354` | `telephony/qmi-probe.c` | `build-ndk.sh` | identical |
+| `/vendor/lib64/libbt_vendor.z.so` | 23496 | `0ad45c9c1324` | `bt/src/` | `bt/build.sh` | identical |
+| `/vendor/lib64/vendorGnssAdapter.so` | 12016 | `3bf9b0e0fbef` | the OnePlus 6 adapter out of `common/patches/oh/device/soc/qualcomm/0004-sdm845-gnss-vendor-adapter.patch`, changed by `gnss/make_adapter.py` | `gnss/build.sh` | identical |
+| `/vendor/lib64/libaudio_render_adapter.z.so` | 80320 | `ebd812683ff5` | OpenHarmony's ALSA adapter with the three changes in `audio/build_adapter.py`, plus `audio/hooks/` | `audio/build_adapter.py` (needs `OH_ROOT`) | not rebuilt |
+| `/vendor/lib64/libaudio_capture_adapter.z.so` | 78136 | `c342b01ddb9a` | same | same | not rebuilt |
+| `/vendor/lib64/libhdi_sensor_impl.z.so` | 34840 | `1cffcaf38b96` | `sensors/larry_sensor_vdi.cpp` | `sensors/build_oh.py` (needs `OH_ROOT`) | not rebuilt |
+| `/vendor/lib64/libhdi_vibrator_impl.z.so` | 17864 | `dedb5a12f39f` | `misc/vibrator/larry_vibrator_vdi.cpp` | `misc/build_oh.py` (needs `OH_ROOT`) | not rebuilt |
+| `/vendor/lib64/libdisplay_composer_vendor.z.so` | 149008 | `e54397874d25` | the tree's `device/soc/qualcomm/sdm845/hardware/display/src/display_device` with `platform/` patches 0001, 0003, 0004, 0005, 0007 and 0008 | `platform/build_composer.py` (needs `OH_ROOT` and the recorded build commands, see the script) | identical |
+
+Notes on this table:
+
+- **`pd-mapper`**: the file in the image is an earlier build of the same patched source,
+  without `larry/linebuf.c` (which only makes the daemon's log lines appear at once) and not
+  stripped. Building that variant gives the image's file bit for bit. `build.sh` as
+  committed gives the later variant (23096 bytes, with `linebuf.c`, stripped), identical to
+  the last build of the port's working directory; that build was never put into an image.
+- **"Not rebuilt"**: the two audio adapters, the sensor library and the vibrator library
+  need the finished OpenHarmony build, which the check on macOS did not have. Their three
+  build scripts were only changed to take the tree from `OH_ROOT` instead of a fixed path,
+  and were not run again after that change.
+- **The composer**: `platform/build_composer.py` as committed was run on the build machine
+  on 2026-11-29, with the tree, the recorded commands and sources that carry patches 0001,
+  0003, 0004, 0005, 0007 and 0008. It gives the library on the phone (SHA-256
+  `e54397874d257abb210a213c69ce1ca897d847e91035f3b90bcd6228e2f4b04c`, 149008 bytes). With
+  the sources as they were before `0008`, the same recipe gave the library of the
+  preceding vendor image (`2a5da570…407c9d`, 147752 bytes), and with the sources before
+  `0007` the library of the one before that (`6ffdd9b0…e4b172`), bit for bit. The patch
+  `0007` applies with zero fuzz to its sources, and `platform/keep_powered.py` regenerates
+  it byte for byte from them; `0008` applies on top with zero fuzz and gives the sources
+  that were built. The recorded commands are not in the repository
+  ([`FLASHING.md`](FLASHING.md), section 4.6).
+- The sources of the four Qualcomm daemons are not copied here: they are read from the
+  OpenHarmony tree at build time, and only the N30's own files and the one patch are in
+  `bridge/qcom-daemons/`.
+
+Check of the whole layer: `vendor/stage/` was filled from the rebuilt binaries (and, for
+the five that need the OpenHarmony build, the port's own builds), `vendor/build_vendor.py`
+was run on the base
+vendor image of the port, the GPU files of section 2 were added, and the result was
+compared with the image on the phone file by file: 360 entries on both sides; content
+differs in two files (`bin/pd-mapper` as above, and one comment line in
+`bin/larry-guard.sh` that named the tool's old path); type, mode, owner, link target and
+SELinux label are the same for every entry.
+
+## 2. Graphics libraries (in both images)
+
+Built by `gpu/build-gpu.sh` from the Mesa fork and commit named in the script plus
+`gpu/patches/0001` … `0027`, where the OpenHarmony tree is (it needs the tree's compiler
+and a few libraries to link against). `gpu/make-stage.sh` lays its output out for
+`common/tools/patch_image.py`.
+
+| In the vendor image | In the system image | Bytes | SHA-256 |
+|---|---|---|---|
+| `/vendor/lib64/chipsetsdk/libEGL.so.1.0.0` | `/system/lib64/libEGL_mesa.so` | 359208 | `7652070542a9` |
+| `/vendor/lib64/chipsetsdk/libGLESv1_CM.so.1.1.0` | `/system/lib64/libGLESv1_CM.so.1.1.0` | 28144 | `dc073f2eed8d` |
+| `/vendor/lib64/chipsetsdk/libGLESv2.so.2.0.0` | `/system/lib64/libGLESv2.so.2.0.0` | 65280 | `fec4cbb8678f` |
+| `/vendor/lib64/chipsetsdk/libgallium_dri.so` | `/system/lib64/libgallium_dri.so` | 15317600 | `f64aac87b132` |
+| `/vendor/lib64/chipsetsdk/libvulkan_freedreno.so` | `/system/lib64/libvulkan_freedreno.so` | 9593456 | `c250ea37a882` |
+
+Not rebuilt in this check. The port's own notes ([`notes/gpu.md`](notes/gpu.md)) record a
+from-scratch run of the script: same source tree hash and compile commands, the three small
+libraries bit-identical, `libgallium_dri.so` and `libvulkan_freedreno.so` different in the
+embedded commit id and in the output order of Mesa's code generators, and the rebuilt set
+passed the on-phone tests. `gpu/make-stage.sh` on these five files gives exactly the two
+stage trees the port used, and `patch_image.py` with them on the software-rendering system
+image gives an image whose 6287 entries all equal the system image on the phone in content,
+mode, owner, link target and label (the image files themselves are not bit-identical:
+debugfs stamps the time on what it writes).
+
+## 3. In the images, but made by no script in this repository
+
+These were built or installed by hand during the first bring-up (the Codex session). The
+patches are here; the builds were made outside the OpenHarmony tree with commands recorded
+from its build, and those recipes are not in the repository.
+
+| File | What it is | Needed? |
+|---|---|---|
+| `/vendor/lib64/passthrough/libdisplay_buffer_vendor.z.so` (23960 bytes, `41aaf8698676`) | the buffer allocator, rebuilt with the `display_gralloc` parts of `platform/` patches 0001 and 0004 | not tested without it |
+| `/vendor/lib64/chipsetsdk/` and its six links | came with the software-rendering Mesa build | yes; `gpu/add-vendor-dir.sh` now creates it (same modes, owners, labels) |
+| `/system/lib64/libpowermgrservice.z.so` and one line in `/system/etc/param/powermgr.para` (`const.power.boot_display_grace_ms = 120000`) | power manager rebuilt with `platform/0006-boot-display-grace.patch` | not tested without it |
+| `/system/lib64/dri/` with three links to `../libgallium_dri.so` | left from the software-rendering Mesa install | not tested without it |
+| the software-rendering Mesa build itself (`platform/0002-mesa-n30-software-display.patch`) | in the fallback image pair only; the GPU libraries of section 2 replace all of its files | only for the fallback pair |
+| `init` in the boot image's ramdisk (75696 bytes) | a build of the first stage that also reports the boot over USB; its source is not here. `platform/larry-init.c` builds the plain one (26216 bytes), which was in the boot image of the first install, and nothing was seen of that boot | not tested without it: see [`FLASHING.md`](FLASHING.md), section 4.2 |
+| the kernel `Image` in the boot image | the phone's kernel source with `kernel/0001` and `kernel/0002` | yes; built by hand |
+
+How far the scripts here get without them was measured on 2026-11-29. Starting from the
+system and vendor image of the first install, and using only scripts of this repository
+(`vendor/build_vendor.py`, `gpu/add-vendor-dir.sh`, `devmode/make_delta.py`,
+`common/tools/patch_image.py`):
+
+- vendor image: all 360 entries of the phone's image are there with the same labels;
+  content differs in `libdisplay_buffer_vendor.z.so`, `bin/pd-mapper` and the comment in
+  `bin/larry-guard.sh`; the mode differs on three files (`etc/init.larry.cfg`,
+  `chipsetsdk/libEGL.so.1.0.0`, `libdisplay_buffer_vendor.z.so`);
+- system image: content differs in `powermgr.para` and `libpowermgrservice.z.so`, the
+  `dri/` directory is missing, and `libEGL_mesa.so` has mode 644 instead of 755.
+
+A phone with exactly these differences has not been booted.
+
+About the two starting images. The system image of the first install is what
+`platform/adapt-system.sh` gives: the script as committed, run again on 2026-11-29 on a
+copy of the build's system image, produced the same image file by file. The vendor image
+of the first install was made by an earlier version of `platform/build-vendor.py`: it has
+two driver hosts where the script now keeps six, and no backlight lines in
+`init.larry.cfg`. The bridge layer and the GPU stage replace both of those files, so this
+does not change the result above. The script as committed was not run in this check (it
+needs the package directory of the OpenHarmony build).
+
+## 4. Test tools (sent to `/data/local/tmp` by `tools/push_test_tools.sh`, not in any image)
+
+| Tool | Source | Built by |
+|---|---|---|
+| `sensor-client` | `sensors/sensor-client.c` | `build-ndk.sh` |
+| `as-token`, `vibtest`, `tap` | `misc/tests/as_token.c`, `vibtest.c`, `tap.c` | `misc/build_ndk.sh` |
+| `larry-bttool`, `runas`, stub `libhilog.so` | `bt/src/` | `bt/build.sh` |
+| `gnss-probe`, `location-client` | `gnss/gnss-probe.cpp`, `gnss/location-client.c` | `gnss/build.sh` |
+| `ohplay` | `audio/test/ohplay.c` | `build-ndk.sh` |
+| `fbdump`, `kgsl_probe` | `tools/fbdump.c`, `tools/kgsl_probe.c` | `build-ndk.sh` |
+| nine GPU tests | `gpu/tests/*.c` | `gpu/tests/build-tests.sh` |
+| `larry-btohtest` | `bt/ohtest/larry-btohtest.cpp` | `bt/ohtest/build_ohtest.py` (needs `OH_ROOT`) |
+| `oh-settime`, the two VDI harnesses | `misc/tests/oh_settime.cpp`, `misc/tests/vdi_harness.cpp`, `sensors/sensor_vdi_harness.cpp` | `misc/build_oh.py`, `sensors/build_oh.py` (need `OH_ROOT`) |
+| six key-event files | generated | `misc/tests/mkkeys.py` |
+
+All tools in the first seven rows were rebuilt and are identical to the ones used on the
+phone. The three rows that need `OH_ROOT` were not rebuilt.
+
+## 5. The phone's own files, used where they are
+
+Nothing of the stock system is copied into an image or into this repository.
+`vendor/stage/bin/larry-mounts.sh` mounts the phone's Android partitions read-only at boot,
+and the drivers, firmware and Android libraries are used from there:
+
+| Mounted at | Partition | Used for |
+|---|---|---|
+| `/vendor/android/vendor_dlkm` | `vendor_dlkm_a` (in `super`) | the vendor kernel modules |
+| `/vendor/android/vendor` | `vendor_a` (in `super`) | Android HAL libraries and their configuration |
+| `/vendor/android/vendor/firmware_mnt` | `modem_a` | DSP, modem and Wi-Fi firmware |
+| `/vendor/android/vendor/bt_firmware` | `bluetooth_a` | Bluetooth firmware |
+| `/vendor/android/vendor/dsp` | `dsp_a` | DSP-side libraries |
+| `/vendor/android/odm` | `odm_a` (in `super`) | board firmware and configuration |
+| `/vendor/android/system` | `system_a` (in `super`) | Android's C library and linker for the Android daemons that are run |
+| `/vendor/android/firmware` | a memory file system of links | the one firmware search path given to the kernel |
+
+The script holds the byte ranges of the four `super` partitions as numbers. They are those
+of the phone the port was made on; `tools/lp_extents.py` prints them from a copy of the
+start of `super` (see [`FLASHING.md`](FLASHING.md)).
+
+## 6. Left out of the repository
+
+From the port's working directory (358 files) 140 were carried over, as they were or with
+host names, paths and the phone's serial number replaced by parameters. Not carried over:
+
+- 77 executables and libraries (54 MiB): every build output listed above, the copies of
+  them in the stage directories, and three files taken from the phone's OpenHarmony image
+  or from the tree for reference;
+- two test tones (`.wav`), six generated key-event files, the archive of the upstream
+  daemon sources, two disk images of the developer-mode test (12 GiB);
+- 118 files that are copies of upstream sources (the four Qualcomm daemons, the two ath10k
+  files, OpenHarmony's audio adapter and Bluetooth header files, the OnePlus 6 GNSS adapter
+  and its header): the builds read them from where they come from;
+- two generated sources (`tqftpserv.c`, the N30 GNSS adapter): the generators are here;
+- 10 other files: duplicates of configuration files that are in `vendor/stage/`, two
+  superseded shell prototypes of the bridge, a combined GPU diff that repeats patches
+  0002–0027, an earlier copy of `init.larry.cfg`, and the script that booted the image in
+  a virtual machine (it needs a kernel and ramdisk that are not here).

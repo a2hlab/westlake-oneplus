@@ -1,0 +1,41 @@
+From 6169d8d3b53020c4378cb47e52fa26f746dea97b Mon Sep 17 00:00:00 2001
+From: Karmjit Mahil <karmjit.mahil@igalia.com>
+Date: Mon, 14 Sep 2026 14:58:17 +0100
+Subject: [PATCH 08/27] tu: Add some error handling in
+ `bo_init_new_ion_legacy()`
+
+Signed-off-by: Karmjit Mahil <karmjit.mahil@igalia.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44552>
+
+(cherry picked from commit 90b7cff158f7ab576d2d43bb98e1f5fc2f0b2e64)
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index acfe349..ac3ff4b 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -162,6 +162,11 @@ bo_init_new_ion_legacy(struct tu_device *dev, struct tu_bo **out_bo, uint64_t si
+ 
+    ret = safe_ioctl(dev->physical_device->kgsl_dma_fd, ION_IOC_SHARE, &share);
+    if (ret) {
++      struct ion_handle_data free = {
++         .handle = alloc.handle,
++      };
++      safe_ioctl(dev->physical_device->kgsl_dma_fd, ION_IOC_FREE, &free);
++
+       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "ION_IOC_SHARE failed (%s)", strerror(errno));
+    }
+@@ -171,6 +176,7 @@ bo_init_new_ion_legacy(struct tu_device *dev, struct tu_bo **out_bo, uint64_t si
+    };
+    ret = safe_ioctl(dev->physical_device->kgsl_dma_fd, ION_IOC_FREE, &free);
+    if (ret) {
++      close(share.fd);
+       return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        "ION_IOC_FREE failed (%s)", strerror(errno));
+    }
+-- 
+2.53.0
+

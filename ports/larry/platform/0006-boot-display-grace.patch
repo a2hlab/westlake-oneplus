@@ -1,0 +1,52 @@
+--- a/base/powermgr/power_manager/services/native/src/power_state_machine.cpp
++++ b/base/powermgr/power_manager/services/native/src/power_state_machine.cpp
+@@ -1496,9 +1496,17 @@
+     }
+ 
+     int64_t displayOffTime = this->GetDisplayOffTime();
+-    ResetScreenOffPreTimeForSwing(displayOffTime);
+-    this->SetDelayTimer(
+-        displayOffTime - this->GetDimTime(displayOffTime), PowerStateMachine::CHECK_USER_ACTIVITY_TIMEOUT_MSG);
++    int64_t delayToDim = displayOffTime - this->GetDimTime(displayOffTime);
++    static const int32_t bootGraceMs = system::GetIntParameter("const.power.boot_display_grace_ms", 0, 0, 180000);
++    if (bootGraceMs > 0 && displayOffTime > 0) {
++        const int64_t remaining = bootGraceMs - GetTickCount();
++        if (remaining > delayToDim) {
++            delayToDim = remaining;
++            POWER_HILOGI(FEATURE_ACTIVITY, "Boot display grace, idle dim deferred by %{public}" PRId64 " ms", remaining);
++        }
++    }
++    ResetScreenOffPreTimeForSwing(delayToDim);
++    this->SetDelayTimer(delayToDim, PowerStateMachine::CHECK_USER_ACTIVITY_TIMEOUT_MSG);
+     if (needPrintLog) {
+         POWER_HILOGI(FEATURE_ACTIVITY, "reset inactive timer: %{public}" PRId64, displayOffTime);
+     }
+@@ -1524,13 +1532,13 @@
+ #endif
+ }
+ 
+-void PowerStateMachine::ResetScreenOffPreTimeForSwing(int64_t displayOffTime)
++void PowerStateMachine::ResetScreenOffPreTimeForSwing(int64_t delayToDim)
+ {
+     int64_t now = GetTickCount();
+-    int64_t nextTimeOut = now + displayOffTime - this->GetDimTime(displayOffTime);
++    int64_t nextTimeOut = now + delayToDim;
+     POWER_HILOGD(FEATURE_SCREEN_OFF_PRE,
+-        "now=%{public}lld,displayOffTime=%{public}lld,nextTimeOut=%{public}lld",
+-        static_cast<long long>(now), static_cast<long long>(displayOffTime), static_cast<long long>(nextTimeOut));
++        "now=%{public}lld,delayToDim=%{public}lld,nextTimeOut=%{public}lld",
++        static_cast<long long>(now), static_cast<long long>(delayToDim), static_cast<long long>(nextTimeOut));
+     auto pms = DelayedSpSingleton<PowerMgrService>::GetInstance();
+     auto screenOffPreController = pms->GetScreenOffPreController();
+     if (screenOffPreController != nullptr && screenOffPreController->IsRegistered()) {
+--- a/base/powermgr/power_manager/services/native/include/power_state_machine.h
++++ b/base/powermgr/power_manager/services/native/include/power_state_machine.h
+@@ -418,7 +418,7 @@
+     void HandleSystemWakeup();
+     void AppendDumpInfo(std::string& result, std::string& reason, std::string& time);
+     std::shared_ptr<StateController> GetStateController(PowerState state);
+-    void ResetScreenOffPreTimeForSwing(int64_t displayOffTime);
++    void ResetScreenOffPreTimeForSwing(int64_t delayToDim);
+     void ShowCurrentScreenLocks();
+     void HandleProximityScreenOffTimer(PowerState state, StateChangeReason reason);
+     bool HandlePreBrightState(PowerState targetState, StateChangeReason reason);
