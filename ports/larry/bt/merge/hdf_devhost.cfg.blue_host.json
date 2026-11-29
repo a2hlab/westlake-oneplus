@@ -1,0 +1,18 @@
+        {
+            "name": "blue_host",
+            "path": [
+                "/vendor/bin/hdf_devhost",
+                "-i",
+                "1",
+                "-n",
+                "blue_host"
+            ],
+            "uid": "blue_host",
+            "gid": [
+                "blue_host"
+            ],
+            "caps": [
+                "NET_ADMIN"
+            ],
+            "secon": "u:r:blue_host:s0"
+        }
