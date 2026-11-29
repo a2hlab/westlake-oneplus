@@ -1,12 +1,12 @@
 #!/bin/bash
-# Check that every project of the tree is at the commit the tested build used (manifests/oh61-full-pinned.xml).
+# Check that every project of the tree is at the commit the tested build used (common/manifests/oh61-full-pinned.xml).
 set -euo pipefail
 . "$(dirname "$0")/config.sh"
 export PATH="$HOST_DIR/bin:$PATH"
 cd "$OH_ROOT"
 cur=$(mktemp); trap 'rm -f "$cur"' EXIT
 repo manifest -r -o "$cur" >/dev/null 2>&1
-python3 - "$REPO_DIR/manifests/oh61-full-pinned.xml" "$cur" <<'EOF'
+python3 - "$COMMON_DIR/manifests/oh61-full-pinned.xml" "$cur" <<'EOF'
 import sys, xml.etree.ElementTree as ET
 def pins(p):
     return {e.get('path') or e.get('name'): e.get('revision') for e in ET.parse(p).getroot().iter('project')}

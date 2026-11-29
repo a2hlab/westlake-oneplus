@@ -1,1 +1,4 @@
-scripts/local.sh
+# Per-checkout settings of the OnePlus 6 scripts (see ports/enchilada/scripts/config.sh).
+ports/enchilada/scripts/local.sh
+# The same file where it was before the per-model layout (2026-11-29): move it to the path above.
+/scripts/local.sh

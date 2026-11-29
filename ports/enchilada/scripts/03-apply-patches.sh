@@ -1,6 +1,6 @@
 #!/bin/bash
 # Apply, in order: the OnePlus port's own OH patches (the same set its init_patch.sh applies), this repo's OH
-# patches, the kernel patches, and the build.sh Node version. Safe to re-run: applied patches are skipped.
+# patches (common/patches/oh, shared by every model), the kernel patches, and the build.sh Node version. Safe to re-run: applied patches are skipped.
 # CHECK_ONLY=1 only reports which patches are applied and applies nothing.
 # STAGING="topic ...": also the staged patches of those topics (patches/staging/<topic>: not yet run on the phone,
 # see patches/staging/README.md), each after its project's default patches.
@@ -12,15 +12,15 @@ cd "$OH_ROOT"
 # The patches in order, one "PROJECT_DIR<tab>PATCH" line each.
 list_patches() {
   local p b d
-  # The port's patches are written for OH 6.1; patches/port-7.0 holds the ones rebased onto 7.0 (same file names).
+  # The port's patches are written for OH 6.1; common/patches/port-7.0 holds the ones rebased onto 7.0 (same file names).
   for p in device/board/oneplus/fajita/patch/*.patch; do
     # file name: NNNN=path@to@project=oh.patch  (as parsed by the port's init_patch.sh)
     b=$(basename "$p"); d=${b#*=}; d=${d%=*}; d=${d//@//}
-    if [ -f "$REPO_DIR/patches/port-7.0/$b" ]; then p=$REPO_DIR/patches/port-7.0/$b; else p=$OH_ROOT/$p; fi
+    if [ -f "$COMMON_DIR/patches/port-7.0/$b" ]; then p=$COMMON_DIR/patches/port-7.0/$b; else p=$OH_ROOT/$p; fi
     printf '%s\t%s\n' "$d" "$p"
   done
-  find "$REPO_DIR/patches/oh" -name '*.patch' | sort | while IFS= read -r p; do
-    d=${p#$REPO_DIR/patches/oh/}; printf '%s\t%s\n' "$(dirname "$d")" "$p"
+  find "$COMMON_DIR/patches/oh" -name '*.patch' | sort | while IFS= read -r p; do
+    d=${p#$COMMON_DIR/patches/oh/}; printf '%s\t%s\n' "$(dirname "$d")" "$p"
   done
   staged oh
   for p in "$REPO_DIR"/patches/kernel/*.patch; do printf '%s\t%s\n' "$KERNEL_SRC" "$p"; done
@@ -60,7 +60,7 @@ applied_count() {
   echo "$k"
 }
 
-step "patches, each project's in order: the port's (device/board/oneplus/fajita/patch), this repo's, the kernel's${STAGING:+; staged: $STAGING}"
+step "patches, each project's in order: the port's (device/board/oneplus/fajita/patch), this repo's (common/patches/oh), the kernel's${STAGING:+; staged: $STAGING}"
 mapfile -t entries < <(list_patches)
 mapfile -t dirs < <(printf '%s\n' "${entries[@]}" | cut -f1 | awk '!seen[$0]++')
 for d in "${dirs[@]}"; do
@@ -69,7 +69,7 @@ for d in "${dirs[@]}"; do
   for ((i = 0; i < ${#ps[@]}; i++)); do ps[i]=$(realpath "${ps[i]}"); done
   k=$(applied_count "$d" "${ps[@]}")
   for ((i = 0; i < ${#ps[@]}; i++)); do
-    p=${ps[i]}; name=${p#$REPO_DIR/}; name=${name#$OH_ROOT/}
+    p=${ps[i]}; name=${p#$REPO_DIR/}; name=${name#${COMMON_DIR%/common}/}; name=${name#$OH_ROOT/}
     if ((i < k)); then
       echo "  already applied: $name -> ${d#$OH_ROOT/}"
     elif git -C "$d" apply --check --whitespace=nowarn "$p" >/dev/null 2>&1; then

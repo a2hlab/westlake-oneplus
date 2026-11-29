@@ -1,4 +1,9 @@
-# westlake-oneplus
+# OnePlus 6 (`enchilada`)
+
+The OnePlus 6 part of [westlake-oneplus](../../README.md). Run every command below from this directory
+(`ports/enchilada`): `scripts/`, `patches/`, `camera/` and `docs/` are the ones here. The OpenHarmony source pins and
+the OpenHarmony-tree patches are shared with the other models and live in [`common/`](../../common) at the top of
+the repository; the scripts find them by themselves.
 
 OpenHarmony 6.1 on the **OnePlus 6** (`enchilada`, SDM845): everything needed to build the same images we run and
 put them on a phone (or to install the [prebuilt images](#install-without-building)), as the base for running
@@ -21,7 +26,7 @@ Android apps on it as OH applications (its managed launch): see `westlake/README
 Unlock a minute or so after boot: an unlock while the system is still starting can block SceneBoard for 6 s
 (`THREAD_BLOCK_6S`), and OH then restarts it.
 
-How SceneBoard is enabled (all in `patches/oh/vendor/oneplus`, as the 7.0 tree's own SceneBoard product
+How SceneBoard is enabled (all in `common/patches/oh/vendor/oneplus`, as the 7.0 tree's own SceneBoard product
 `vendor/revoview/wukong100` does): `window_manager_use_sceneboard`, which makes `applications/standard/hap` install
 the prebuilt SceneBoard and its system apps; their preinstall entries; RenderService's uni-render. Three traps
 each kept the phone from showing anything:
@@ -56,25 +61,25 @@ Settings in `scripts/local.sh`:
 ```sh
 OH_MANIFEST_URL=https://gitcode.com/openharmony/manifest.git   # 7.0 is on gitcode, not gitee
 OH_TAG=OpenHarmony-v7.0-Release
-SKIP_PIN_CHECK=1        # the 6.1 pin list does not apply; manifests/oh70-full-pinned.xml has every 7.0 commit
+SKIP_PIN_CHECK=1        # the 6.1 pin list does not apply; common/manifests/oh70-full-pinned.xml has every 7.0 commit
 ```
 
 What 7.0 needs on top of the 6.1 port:
 
 | | fix |
 |---|---|
-| port patches | 7 of the port's 18 OH patches rebased onto 7.0 (`patches/port-7.0`, used in place of the port's copies) |
-| product parts | `drivers_adapter` renamed `drivers_devhost`; `qrcodegen` replaced by `qrcode_generator`; `expat` and `vma` added (`patches/oh/vendor/oneplus`) |
+| port patches | 7 of the port's 18 OH patches rebased onto 7.0 (`common/patches/port-7.0`, used in place of the port's copies) |
+| product parts | `drivers_adapter` renamed `drivers_devhost`; `qrcodegen` replaced by `qrcode_generator`; `expat` and `vma` added (`common/patches/oh/vendor/oneplus`) |
 | board | the `alsa-utils` group target is gone; its five tools are listed by name |
 | prebuilts | declgen's npm postinstall clones TypeScript master from gitcode: pointed at the pinned in-tree copy (`02-prebuilts.sh`) |
 | SDK | the new Cortex-M lite NDK stub did not link (musl crt unwind tables) |
 | taihe | its wheel takes the version from git and cannot parse the release tag (`SETUPTOOLS_SCM_PRETEND_VERSION`) |
 | hdc, updater | two account/updater-mode switches were tied to SELinux, which the port turned off (both fixes matter only without SELinux; it is on since vendor `0004`) |
 | libnl | already pre-configured in 7.0; the 6.1 autoconf patch is dropped |
-| Wi-Fi | without the chip driver service, which the port never declared, 7.0's Wi-Fi service crashed at every start and took Settings with it: the nl80211 driver client, the default chip HAL and the chip service, as on rk3568 (`patches/oh/vendor/oneplus`); plus a scan-result read past the end of a buffer (`patches/oh/foundation/communication/wifi`) |
-| Settings | the port's own Settings 1.0.0 (`default_app_config`) replaced the 7.0 prebuilt and has no enterprise Wi-Fi pages: dropped, so the prebuilt installs (`patches/oh/vendor/oneplus`) |
-| user unlock | hmdfs cannot be mounted on `/data`, a RAM disk here; the storage daemon then fails to start user 100, which is never unlocked, and SceneBoard refuses to start any app that is not a system app (`ERR_BLOCK_START_FIRST_BOOT_SCREEN_UNLOCK`): `const.distributed_file_property.enabled=false` (`patches/oh/vendor/oneplus`) |
-| window decoration | on in the port's window config: off, as wukong100 (`patches/oh/vendor/oneplus`). Native OH apps such as Settings still draw ArkUI's title row with window buttons; the cause is not found yet (Westlake's apps have none) |
+| Wi-Fi | without the chip driver service, which the port never declared, 7.0's Wi-Fi service crashed at every start and took Settings with it: the nl80211 driver client, the default chip HAL and the chip service, as on rk3568 (`common/patches/oh/vendor/oneplus`); plus a scan-result read past the end of a buffer (`common/patches/oh/foundation/communication/wifi`) |
+| Settings | the port's own Settings 1.0.0 (`default_app_config`) replaced the 7.0 prebuilt and has no enterprise Wi-Fi pages: dropped, so the prebuilt installs (`common/patches/oh/vendor/oneplus`) |
+| user unlock | hmdfs cannot be mounted on `/data`, a RAM disk here; the storage daemon then fails to start user 100, which is never unlocked, and SceneBoard refuses to start any app that is not a system app (`ERR_BLOCK_START_FIRST_BOOT_SCREEN_UNLOCK`): `const.distributed_file_property.enabled=false` (`common/patches/oh/vendor/oneplus`) |
+| window decoration | on in the port's window config: off, as wukong100 (`common/patches/oh/vendor/oneplus`). Native OH apps such as Settings still draw ArkUI's title row with window buttons; the cause is not found yet (Westlake's apps have none) |
 
 gitcode's web firewall answered git clones with HTTP 418 on 2026-11-18 (after the sync for this branch
 finished), from two networks; a sync may have to wait for that to clear.
@@ -99,7 +104,7 @@ How this was verified (2026-11-17):
   45 apps installed, launcher and SystemUI running.
 - From-scratch builds (empty `out/` and ccache) found two gaps that an incremental tree never shows, both fixed
   here: a missing build-order dependency in the port's display driver (a clean parallel build failed with
-  `'v1_2/display_composer_type.h' file not found`, see [`device/soc/qualcomm`](patches/oh/device/soc/qualcomm)),
+  `'v1_2/display_composer_type.h' file not found`, see [`device/soc/qualcomm`](../../common/patches/oh/device/soc/qualcomm)),
   and `kmod` (`depmod`) missing on minimal Ubuntu installs (`00-host-setup.sh`).
 - With those fixes, a full build of the fresh clone's tree (`04`-`06`, empty `out/` and ccache) in a clean
   `ubuntu:24.04` container on a 72-thread server took about 2 hours, and its images, installed by
@@ -144,7 +149,7 @@ Each [release](https://github.com/a2hlab/westlake-oneplus/releases) has the imag
 only the phone and tools above plus `curl`, `zstd` and `sha256sum`:
 
 ```sh
-git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus
+git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus/ports/enchilada
 scripts/09-get-images.sh    # latest release -> ~/oh61-oneplus6/prebuilt: download, check, unpack
 export IMAGES_DIR=~/oh61-oneplus6/prebuilt BOOT_IMG=~/oh61-oneplus6/prebuilt/boot-oneplus6.img
 scripts/10-install.sh && scripts/11-boot-oh.sh && scripts/check-oh.sh
@@ -156,7 +161,7 @@ install) is the same as for self-built images, see [Install and boot](#install-a
 ## Build
 
 ```sh
-git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus
+git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus/ports/enchilada
 sudo scripts/00-host-setup.sh && scripts/00-host-setup.sh   # packages; then libtinfo5 + repo launcher
 scripts/01-sync.sh          # OH 6.1 release tag + the port repos at the tested commits (~100 GB download)
 scripts/02-prebuilts.sh     # OH prebuilts; Node 18 as "current"
@@ -172,7 +177,7 @@ With the build on another machine, `BUILD_HOST=<ssh host> scripts/fetch-images.s
 against its sha256) and makes a boot image from them with the kernel and DTB of an existing boot image (one made
 before kernel `0011` lacks its memory map: `scripts/test-kernel.sh` with `DTB_ONLY=1` puts it in).
 `scripts/verify-pins.sh` checks that all 505 projects of the tree are at the commits listed in
-[`manifests/oh61-full-pinned.xml`](manifests/oh61-full-pinned.xml).
+[`common/manifests/oh61-full-pinned.xml`](../../common/manifests/oh61-full-pinned.xml).
 
 ## Install and boot
 
@@ -228,18 +233,18 @@ scripts/14-data-partition.sh --erase-android-data   # userdata -> Android (ANDRO
 
 | Patch | Why |
 |---|---|
-| [`device/board/oneplus`](patches/oh/device/board/oneplus) | 5.10.194 modules; `/data` on tmpfs with the token setup redone after the mount (otherwise every native service has access token 0, samgr rejects them all and init panics the kernel); USB controller `a600000.dwc3` (the 6.6 name `a600000.usb` leaves hdc without USB); optional log dumper; the kernel wake lock `no_suspend`; `icc_osm_l3` so the CPU frequency driver probes; with SceneBoard, `audio_server` stopped at boot while there was no sound card (started again by `0006`); `/data` on the `ohdata` partition when the phone has one (`0003`, see [Persistent OH](#persistent-oh-optional)); the OnePlus 6's speaker amplifier driver (`0004`); audio through OH's ALSA adapter with OnePlus 6 hooks (`0005`, `0006`) |
-| [`vendor/oneplus`](patches/oh/vendor/oneplus) | parts OH 6.1 needs in the fajita product config; drop two features 6.1 rejects; Wi-Fi as on rk3568 (nl80211 driver client, default chip HAL, chip driver service); no auto-suspend on screen timeout; English (United States) as the default language (`0002`; OH's default is Chinese); SceneBoard as wukong100 (window manager feature, preinstall entries, the prebuilt's signing fingerprint, settings files) and RenderService uni-render; audio in ALSA mode with alsa-lib's configuration where libasound reads it, the OnePlus 6 card and a 7.0-format policy config (`0003`); SELinux, permissive (`0004`); the image configs' file-contexts path (`0005`) |
-| [`foundation/communication/wifi`](patches/oh/foundation/communication/wifi) | scan results: the beacon P2P element was read past the end of the probe-response buffer (crashed the Wi-Fi service on 7.0) |
-| [`device/soc/qualcomm`](patches/oh/device/soc/qualcomm) | the display HDI libraries wait for the IDL headers they include (v1.1-v1.3); without it a clean build can fail with `'v1_2/display_composer_type.h' file not found`. The gralloc pads buffers to 16 rows: Mesa's GPU resolves 16x4 pixel blocks past the end of buffers whose height is not a multiple of 4 (IOMMU faults, CP illegal instruction, hangs). Vendor libraries the port lacked: Bluetooth (`0003`, the kernel's HCI user channel) and GNSS (`0004`, a QMI LOC client for the modem). Five service configs named SELinux domains the policy does not have (`0005`) |
+| [`device/board/oneplus`](../../common/patches/oh/device/board/oneplus) | 5.10.194 modules; `/data` on tmpfs with the token setup redone after the mount (otherwise every native service has access token 0, samgr rejects them all and init panics the kernel); USB controller `a600000.dwc3` (the 6.6 name `a600000.usb` leaves hdc without USB); optional log dumper; the kernel wake lock `no_suspend`; `icc_osm_l3` so the CPU frequency driver probes; with SceneBoard, `audio_server` stopped at boot while there was no sound card (started again by `0006`); `/data` on the `ohdata` partition when the phone has one (`0003`, see [Persistent OH](#persistent-oh-optional)); the OnePlus 6's speaker amplifier driver (`0004`); audio through OH's ALSA adapter with OnePlus 6 hooks (`0005`, `0006`) |
+| [`vendor/oneplus`](../../common/patches/oh/vendor/oneplus) | parts OH 6.1 needs in the fajita product config; drop two features 6.1 rejects; Wi-Fi as on rk3568 (nl80211 driver client, default chip HAL, chip driver service); no auto-suspend on screen timeout; English (United States) as the default language (`0002`; OH's default is Chinese); SceneBoard as wukong100 (window manager feature, preinstall entries, the prebuilt's signing fingerprint, settings files) and RenderService uni-render; audio in ALSA mode with alsa-lib's configuration where libasound reads it, the OnePlus 6 card and a 7.0-format policy config (`0003`); SELinux, permissive (`0004`); the image configs' file-contexts path (`0005`) |
+| [`foundation/communication/wifi`](../../common/patches/oh/foundation/communication/wifi) | scan results: the beacon P2P element was read past the end of the probe-response buffer (crashed the Wi-Fi service on 7.0) |
+| [`device/soc/qualcomm`](../../common/patches/oh/device/soc/qualcomm) | the display HDI libraries wait for the IDL headers they include (v1.1-v1.3); without it a clean build can fail with `'v1_2/display_composer_type.h' file not found`. The gralloc pads buffers to 16 rows: Mesa's GPU resolves 16x4 pixel blocks past the end of buffers whose height is not a multiple of 4 (IOMMU faults, CP illegal instruction, hangs). Vendor libraries the port lacked: Bluetooth (`0003`, the kernel's HCI user channel) and GNSS (`0004`, a QMI LOC client for the modem). Five service configs named SELinux domains the policy does not have (`0005`) |
 | [`kernel/0001`](patches/kernel/0001-shmem-user-xattrs.patch) | `user.*` xattrs on tmpfs (upstream since 6.6): OH's databases set `user.security`; without it no app installs and the phone sits on the boot animation |
 | [`kernel/0002`, `0003`, `0004`](patches/kernel) | OnePlus 6 msm-id/board-id in the DTB; ramoops without ECC (bring-up leftovers); the speaker amplifier's I2S format on the quaternary MI2S port (silent speaker otherwise) |
 | [`kernel/0011`](patches/kernel/0011-oneplus6-reserved-memory-as-mainline.patch) | the OnePlus 6 reserved-memory map of mainline: the full removed region (28 MB at 0x88f00000, not 2 MB), the rmtfs guard pages and the bootloader's splash framebuffer; the missing 26 MB is firmware-protected and hung the phone under memory pressure |
 | [`kernel/oneplus6.config`](patches/kernel/oneplus6.config) | Terminus 16x32 console font for the on-screen boot log |
-| [`build`](patches/oh/build), [`arkcompiler/ets_runtime`](patches/oh/arkcompiler/ets_runtime) | host tools vs GCC 13 headers (Ubuntu 24.04); the build whitelist entries for the Bluetooth and GNSS vendor libraries |
-| [`drivers/peripheral`](patches/oh/drivers/peripheral) | OH's ALSA adapter prepares a stream only once: Qualcomm's DSP driver reopens its stream at every prepare, and on capture that close timed out (no recording) |
-| [`foundation/bundlemanager`](patches/oh/foundation/bundlemanager) | with SELinux on, two `defines` written `"-DWITH_SELINUX"` (the port's changes) broke the build |
-| [`third_party/jsframework`](patches/oh/third_party/jsframework), [`third_party/libnl`](patches/oh/third_party/libnl) | Node 14 for one tool while the build uses Node 18; autoconf 2.72 |
+| [`build`](../../common/patches/oh/build), [`arkcompiler/ets_runtime`](../../common/patches/oh/arkcompiler/ets_runtime) | host tools vs GCC 13 headers (Ubuntu 24.04); the build whitelist entries for the Bluetooth and GNSS vendor libraries |
+| [`drivers/peripheral`](../../common/patches/oh/drivers/peripheral) | OH's ALSA adapter prepares a stream only once: Qualcomm's DSP driver reopens its stream at every prepare, and on capture that close timed out (no recording) |
+| [`foundation/bundlemanager`](../../common/patches/oh/foundation/bundlemanager) | with SELinux on, two `defines` written `"-DWITH_SELINUX"` (the port's changes) broke the build |
+| [`third_party/jsframework`](../../common/patches/oh/third_party/jsframework), `third_party/libnl` (6.1 only, on the `main` branch: 7.0 ships libnl pre-configured) | Node 14 for one tool while the build uses Node 18; autoconf 2.72 |
 
 Patches that are written but not yet proven on the phone are kept apart in [`patches/staging`](patches/staging),
 applied only when `STAGING` names their topic: the hang work (`hang`) and the cameras (`camera`).
@@ -269,15 +274,21 @@ bring-up record: every failure, how it showed and what fixed it.
 ## Layout
 
 ```
-manifests/ohport.xml            port repos pinned to the tested commits (repo local manifest)
-manifests/oh61-full-pinned.xml  every project of the tested tree with its commit
-patches/oh/<project path>/      patches for OpenHarmony projects
+../../common/manifests/ohport.xml            port repos pinned to the tested commits (repo local manifest)
+../../common/manifests/oh61-full-pinned.xml  every project of the tested 6.1 tree with its commit (oh70-...: the 7.0 tree)
+../../common/patches/oh/<project path>/      patches for OpenHarmony projects
+../../common/patches/port-7.0/               the port's own patches that needed a rebase onto 7.0
 patches/kernel/                 kernel patches + config fragment
 patches/staging/<topic>/        patches not yet proven on the phone: applied only with STAGING=<topic>
 scripts/                        host setup, sync, build, install, boot (00..15), helpers
+camera/                         camera bring-up tools (see docs/camera.md)
 docs/bringup-notes.md           how it was brought up, failure by failure
 docs/hang-2026-11-19.md         the hangs under memory pressure: how the cause (the memory map) was found
 ```
+
+Until 2026-11-29 all of this sat at the top of the repository (`scripts/`, `patches/`, `manifests/`, `docs/`,
+`camera/`); the `main` branch still has that layout. A checkout that has a `scripts/local.sh` from before the move:
+move it to `ports/enchilada/scripts/local.sh`.
 
 ## Credits and licenses
 

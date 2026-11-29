@@ -1,13 +1,14 @@
 #!/bin/bash
 # Settings shared by every script. Override any of them in the environment or in scripts/local.sh (git-ignored).
 SCRIPTS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-REPO_DIR=$(dirname "$SCRIPTS_DIR")
+REPO_DIR=$(dirname "$SCRIPTS_DIR")                # this model's directory: <repository>/ports/enchilada
+COMMON_DIR=$(cd "$REPO_DIR/../../common" && pwd)  # shared by every model: OH source pins, OH-tree patches
 [ -f "$SCRIPTS_DIR/local.sh" ] && . "$SCRIPTS_DIR/local.sh"
 
 # --- where things live (~200 GB after a build, ccache up to 100 GB more: keep ~300 GB free) ---
 : "${WORK_DIR:=$HOME/oh61-oneplus6}"
 : "${OH_ROOT:=$WORK_DIR/src}"                         # OpenHarmony 6.1 repo client
-: "${KERNEL_SRC:=$OH_ROOT/kernel/linux/linux-sdm845}"  # ohos_port linux-sdm845 (pinned in manifests/ohport.xml)
+: "${KERNEL_SRC:=$OH_ROOT/kernel/linux/linux-sdm845}"  # ohos_port linux-sdm845 (pinned in common/manifests/ohport.xml)
 : "${KERNEL_OUT:=$WORK_DIR/kernel-out}"
 : "${HOST_DIR:=$WORK_DIR/host}"                       # libtinfo5, mkbootimg, repo launcher
 : "${IMAGES_DIR:=$OH_ROOT/out/fajita/packages/phone/images}"

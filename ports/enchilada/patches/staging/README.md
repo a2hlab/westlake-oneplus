@@ -9,10 +9,10 @@ STAGING="camera" scripts/03-apply-patches.sh   # the default patches, then the c
 STAGING="camera" scripts/04-build-kernel.sh    # the kernel with the topic's config fragment too
 ```
 
-A topic directory has the layout of `patches/`: `kernel/` (patches and `*.config` fragments) and
-`oh/<project path>/`. A staged patch comes after its project's default patches, and its number continues their
+A topic directory has `kernel/` (patches and `*.config` fragments) and `oh/<project path>/`, as the default
+patches have (this model's `patches/kernel`, and `common/patches/oh` at the top of the repository). A staged patch comes after its project's default patches, and its number continues their
 series; numbers are unique across the default set and every topic. Promoting a patch, once it has run on the phone
-and done what it is for: `git mv` it into `patches/kernel/` or `patches/oh/<project path>/` (config lines into
+and done what it is for: `git mv` it into `patches/kernel/` or the repository's `common/patches/oh/<project path>/` (config lines into
 `patches/kernel/oneplus6.config`), a row in the README's patch table, and the topic's README updated.
 
 A source tree keeps staged patches once they are applied: 03-apply-patches.sh without `STAGING` does not take them
