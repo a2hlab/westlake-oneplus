@@ -1,0 +1,845 @@
+# Taking a OnePlus Nord N30 5G to OpenHarmony 7.0
+
+The whole procedure in the order someone would do it: what is needed, the backups, the
+partition layout, building each image, the first flash, the first boot, the loop used for
+every change after that, the ways back, and the limits.
+
+## Read this first
+
+This is the record of how one phone got there, written down as a procedure. It is not a
+tested installer.
+
+- Nobody has run it from the first step to the last, on this phone or on a second one. The
+  phone the port was made on got its images in steps between 2026-11-27 and 2026-11-29, in
+  two working sessions, and some of those steps were done by hand.
+- The images on the phone are not what the scripts alone produce. Section 4.8 lists exactly
+  what differs. A phone flashed with the output of the scripts alone has not been booted.
+- Every stage below carries one of three marks:
+
+| Mark | Meaning |
+|---|---|
+| **done as written** | this script with these arguments ran against the phone, or made a file that is on the phone. At that time the scripts lived in a working directory and had the host names, the serial number and the paths written into them; the copies here take those from the environment and the arguments. Where the copy in this repository was itself run, the text says so |
+| **done by hand** | done for this phone during the port without a script that is in this repository; described from the record of the session that did it |
+| **not run** | described from the scripts; the step was not run in this form |
+
+The scripts of the first session (`capture-recovery.py`, and in `platform/` everything
+except `build_composer.py` and `keep_powered.py`) are here in the state that session left
+them in. It changed them while it worked and did not record which revision made which
+image. For those, "done as written" means that the output or the log of the run fits what
+the script here does, and each place says what was compared.
+
+| Stage | Status in one line |
+|---|---|
+| 2.1 capture of the OS partitions under LineageOS | done as written (2026-11-27) |
+| 2.2 backup of the device-unique partitions | done as written, but only after OpenHarmony was running (2026-11-29) |
+| 4.1 kernel | done by hand |
+| 4.2 boot image | the boot image of the first install has the plain first stage, and nothing was seen of its boot; the scripts were not run again; the boot image on the phone has a first stage whose source is not here |
+| 4.3 system image | adaptation and GPU libraries: done as written; developer mode: done as written, on another base image |
+| 4.4 vendor image | base script: an earlier version made the first install's image, the one here was not run; bridge layer, GPU and panel files: done as written; the buffer library: done by hand |
+| 4.5 Mesa for the GPU | done as written in the port's working directory; the copy here was not re-run |
+| 4.6 display composer | done as written with the copy here, on the build machine |
+| 5 first flash through fastboot | done as written with the first image set (2026-11-28), which booted but did not get as far as a picture; with the final images: not run |
+| 6 first boot | described from the logs of the boots that were observed |
+| 7 the loop for every later change | done as written, seven images in one day; of the copies here, the sync tool and the check ran on the phone, the reboot tool did not; the guard never had to act |
+| 8 ways back | `set_active a`: done on every reboot; LineageOS boot image back: done before the install, not since; flashing through fastbootd: done with a one-block image; older image pairs and slot B: not run |
+
+Commands are run from the top of this repository unless they say otherwise. Words in
+capitals stand for things of your own:
+
+| Placeholder | What it is |
+|---|---|
+| `SERIAL` | the phone's serial number. fastboot and hdc show the same string on this phone |
+| `BACKUP` | the private directory `capture-recovery.py` fills (section 2.1). Keep it outside any repository |
+| `DEVPARTS` | the private directory `backup_parts.py` fills (section 2.2). Keep it outside any repository |
+| `OH_ROOT` | the OpenHarmony 7.0 source tree whose `out/fajita` holds the finished build |
+| `KERNEL_SRC` | the phone's kernel source |
+| `OHOS_NDK` | an OpenHarmony native SDK: the directory with `llvm/` and `sysroot/` |
+| `IMAGES` | the directory with the four images of the first flash (section 5) |
+| `WORK` | any scratch directory |
+
+Scripts that change an image need `debugfs` and `e2fsck` (e2fsprogs) and therefore Linux.
+On macOS the port ran them in a Linux container that had Python 3 and e2fsprogs, with the
+image directories mounted into it.
+
+## 1. What is needed
+
+### 1.1 The phone
+
+- A OnePlus Nord N30 5G, model CPH2513, SoC SM6375, with the bootloader unlocked, running
+  LineageOS for `larry` with root for the ADB shell (`su`). The port's phone had
+  `24.0-20261017-NIGHTLY-larry` on slot A. Unlocking and installing LineageOS were done
+  before the port and are not covered here.
+- No system update pending: `snapshotctl dump` has to say `Update state: none`. The capture
+  script checks it.
+- What this phone's bootloader does and does not do:
+  - its fastboot reports product `holi`;
+  - it rejects `fastboot boot` (`unknown command`). A kernel cannot be tried from RAM: every
+    boot image has to be flashed to `boot_a`;
+  - logical partitions can only be flashed in userspace fastboot (fastbootd, product
+    `OP5958L1`). fastbootd is part of the LineageOS boot image. The OpenHarmony boot image
+    has none.
+- The port uses what this LineageOS install holds in `super`, `modem_a`, `bluetooth_a`,
+  `dsp_a` and `persist`: the vendor kernel modules, firmware, HAL libraries and calibration.
+  They are used where they are and never copied ([`BINARIES.md`](BINARIES.md), section 5).
+  So the LineageOS install has to stay, and section 3 says what depends on its exact layout.
+
+### 1.2 Hosts and tools
+
+The port used two machines: a development host (macOS) with the phone on USB, and a Linux
+x86-64 build machine that holds the OpenHarmony tree.
+
+| Tool | For | Where | Version in the port |
+|---|---|---|---|
+| `adb`, `fastboot` (Android platform tools) | the capture under LineageOS, the first flash, every reboot through the bootloader | development host | not recorded |
+| `hdc` (OpenHarmony SDK toolchains) | shell and file transfer under OpenHarmony | development host | not recorded |
+| Python 3 | every `.py` script | both | 3.9 on the development host |
+| e2fsprogs (`debugfs`, `e2fsck`, `mke2fs`, `e2label`) | every script that makes or changes an image | Linux, or a Linux container | not recorded |
+| `lz4` command line tool | the boot image (the phone's ramdisks are legacy LZ4) | development host | not recorded |
+| AOSP `mkbootimg` at commit `d2bb0af5ba6d3198a3e99529c97eda1be0b5a093` | the boot image | development host | that commit |
+| an OpenHarmony native SDK, API 26 | `build-ndk.sh` | development host | 26.0.0.105 (clang 15.0.4) |
+| the OpenHarmony tree with its finished build, about 300 GB ([`ports/enchilada/README.md`](../../enchilada/README.md#what-you-need)) | the system and vendor images, five libraries, Mesa | build machine | OpenHarmony 7.0.0.38 |
+| Docker with a container that has ninja, pkg-config, glslang, bison, flex and ccache | the Mesa build (`gpu/build-gpu.sh`) | build machine | meson 1.7.2 and ninja 1.11.1 inside |
+| Android Clang r596125 | the kernel | build machine | r596125 (22.0.2) |
+
+### 1.3 The OpenHarmony build, shared with the OnePlus 6
+
+The N30 has no OpenHarmony product of its own. Its system image is the image of the
+OnePlus 6 build (product `fajita`, OpenHarmony 7.0.0.38), changed afterwards, and its vendor
+image starts from that build's vendor image. Build it as
+[`ports/enchilada/README.md`](../../enchilada/README.md) says; its source pins and patches
+are in [`common/`](../../../common/README.md). The N30 takes from `$OH_ROOT/out/fajita`:
+
+| File | Used by | Checked against |
+|---|---|---|
+| `packages/phone/images/system.img` (2684354560 bytes) | `platform/adapt-system.sh` | SHA-256 `df083af3126118860b9eef5536affe91589f680df6ff10ef4bbd1996f7ae8e1d` |
+| `packages/phone/images/ramdisk.img` | `platform/build-boot.py` | SHA-256 `9974fbf5adb5e566c96ac0f2f573ea8a0f6d9637355b5c472e50dee5d28d5087` |
+| `packages/phone/images/vendor.img`, `packages/phone/vendor/etc/` | `platform/build-vendor.py` | nothing |
+| the tree itself: compiler, headers, ninja files, libraries | the builds of sections 4.4 to 4.6 | nothing |
+
+The two hashes are those of the one build the port used. A new build of the same sources
+will have other hashes (whether this build is reproducible bit for bit was not tested).
+Then the constant in the script has to be replaced. That was **not run**: the port only
+ever used the one build.
+
+### 1.4 The kernel source
+
+LineageOS `android_kernel_oneplus_sm6375` at commit
+`410239fbcdd647b66eca7011b9c3053e52cf1d9d`, the revision the installed LineageOS kernel
+reports
+([source](https://github.com/LineageOS/android_kernel_oneplus_sm6375/tree/410239fbcdd647b66eca7011b9c3053e52cf1d9d)).
+
+## 2. Back up what cannot be rebuilt
+
+Do both before anything is flashed. On the port's phone the second one was done late, see
+its status.
+
+### 2.1 The OS partitions, under LineageOS: done as written
+
+```sh
+python3 ports/larry/capture-recovery.py --serial SERIAL BACKUP
+```
+
+It needs an authorised ADB connection and `su` in the ADB shell. It reads, and checks
+against the size and SHA-256 taken on the phone, both copies of `boot`, `vendor_boot`,
+`dtbo`, `vbmeta`, `vbmeta_system` and `vbmeta_vendor` and the whole `super` (12 GiB, stored
+gzipped): 13 partitions. It also saves the two partition tables of `super`
+(`lpdump-0.txt`, `lpdump-1.txt`), `device.txt` (model, LineageOS version, slot) and
+`SHA256SUMS.raw` (hashes of the uncompressed images). Nothing is written to the phone.
+
+`BACKUP` is also an input later: `build-boot.py` takes the stock boot and vendor boot images
+from it, and `flash-platform.py` and `devmode/apply.py` check the phone against it.
+
+Status: run on the port's phone on 2026-11-27. Of restoring from it, only this was tried:
+the saved `boot_a` was written back twice on 2026-11-28, LineageOS booted both times and the
+partition hashed to the saved image. That was before OpenHarmony was installed. Restoring
+`super` or any other partition from the capture has never been tried.
+
+### 2.2 The partitions that exist only on this handset: done as written, late
+
+```sh
+SERIAL=SERIAL python3 ports/larry/tools/backup_parts.py DEVPARTS
+```
+
+The capture above does not cover the modem's storage, `persist`, the OPLUS copies of the
+radio settings and the other small partitions. They hold the radio calibration, the phone's
+identity and the sensor calibration, and nothing can rebuild them. This script saves every
+partition in `/dev/block/by-name` except the ones the capture has and a few large or
+regenerated ones (the list is at the top of the script). For each partition: SHA-256 on the
+phone, `dd | gzip` to `/data/local/tmp/bk`, transfer, compare the unpacked bytes with that
+hash, delete the copy on the phone.
+
+Status: run on the port's phone on 2026-11-29: 84 partitions, no failure, about 168 MB.
+Among them are `modemst1`, `modemst2`, `fsg`, `fsc`, `persist`, `oplusdycnvbk`,
+`oplusstanvbk_a` and `_b`, the `mdm1m9kefs` partitions, and `xbl`, `abl` and `tz` of both
+slots.
+
+The script works through the hdc root shell, so it ran when OpenHarmony was already
+installed. The safer order is to save these partitions before the first flash. No script
+here does that: `capture-recovery.py` does not cover them and `backup_parts.py` needs hdc.
+The same `dd` through `adb` with root under LineageOS would do it; that was **not run**.
+
+`DEVPARTS` holds the phone's identity. Keep it private.
+
+## 3. The partition layout
+
+OpenHarmony goes into three new logical partitions inside the phone's `super`, in slot A.
+Everything Android has stays where it is. `super` of the port's phone after the install,
+read from a copy of its first 4 MiB with `tools/lp_extents.py`:
+
+| Partition | Byte offset in `super` | Bytes | Whose |
+|---|---|---|---|
+| `odm_a` | 1048576 | 578146304 | Android |
+| `product_a` | 579338240 | 2539954176 | Android |
+| `system_a` | 3119513600 | 1179963392 | Android |
+| `system_ext_a` | 4299685888 | 598646784 | Android |
+| `vendor_a` | 4898422784 | 383209472 | Android |
+| `vendor_dlkm_a` | 5281677312 | 10174464 | Android |
+| `ohroot_a` | 5292163072 | 2684354560 | OpenHarmony system image |
+| `ohvendor_a` | 7976517632 | 209715200 | OpenHarmony vendor image |
+| `ohdata_a` | 8186232832 | 1610612736 | OpenHarmony `/data` |
+
+`super` is 12884901888 bytes. The three new partitions are as large as their images and lie
+behind Android's. `flash-platform.py` creates them (section 5).
+
+How OpenHarmony gets at them. The boot image carries a small first stage
+([`platform/larry-init.c`](../platform/larry-init.c)) that runs before OpenHarmony's own
+init. It reads the partition table of `super`, checks its checksums, and maps `ohroot_a` on
+`/dev/block/loop4` (the root file system), `ohvendor_a` on `loop5` (`/vendor`) and
+`ohdata_a` on `loop6` (`/data`, the only one that is written). It also makes
+`/dev/block/oh-super`, a node for the whole of `super`, and the Binder devices.
+
+What stays Android's and is used read-only. At boot `larry-mounts.sh`
+([`vendor/stage/bin/`](../vendor/stage/bin/larry-mounts.sh)) mounts `vendor_dlkm_a`,
+`vendor_a`, `odm_a` and `system_a` out of `super` (on `loop8` to `loop11`) and `modem_a`,
+`bluetooth_a` and `dsp_a` by name, all read-only, under `/vendor/android`. The four `super`
+partitions are in the script as numbers: the offsets and sizes of the table above. They are
+those of this one phone and depend on the Android build that is installed. For another
+phone, print its table and compare before building the vendor image:
+
+```sh
+gzip -dc BACKUP/super.img.gz | head -c 1048576 > WORK/super-head.bin
+python3 ports/larry/tools/lp_extents.py WORK/super-head.bin
+```
+
+and change the four `part` lines of the script if they differ. That edit was **not run** (there
+is one phone).
+
+Outside `super`:
+
+- `boot_a` (167772160 bytes) holds the OpenHarmony boot image.
+- `vendor_boot_a`, `dtbo_a` and the `vbmeta` partitions stay as LineageOS left them. The
+  OpenHarmony boot image is built to go with the stock vendor boot image and overlay.
+- Android's `userdata`, the firmware partitions and the boot partitions of slot B are not
+  written by anything here.
+
+Slots. OpenHarmony is in slot A only. Two facts about the slots matter later and are spelled
+out in section 8: slot A has never been marked "successful", and slot B has no system
+partition in `super` any more.
+
+## 4. Build the images
+
+### 4.1 The kernel: done by hand
+
+No script here builds the kernel, and the commands that built it were not recorded. What the
+record of the first session gives:
+
+- source: section 1.4; configuration: the one captured from the phone; compiler: Android
+  Clang r596125;
+- [`kernel/0001-ohos-ipc-and-logging.patch`](../kernel/0001-ohos-ipc-and-logging.patch):
+  OpenHarmony's access-token driver, the Binder token transport, hilog and hievent. It uses
+  two reserved fields of the task structure;
+- [`kernel/0002-touchpanel-axis-ranges.patch`](../kernel/0002-touchpanel-axis-ranges.patch):
+  the touch driver announces the axis ranges it produces. Without it OpenHarmony skips the
+  touchscreen;
+- what the result has to keep: the release string `5.4.302-qgki-g410239fbcdd6` and the
+  symbol versions of the stock kernel, because the phone's own modules from `vendor_dlkm_a`
+  are loaded into it. The first session compared the symbol-version references of the 39
+  vendor modules with the new kernel: 2,694 match the kernel and the other 589 match other
+  modules.
+
+The output used below is the uncompressed arm64 `Image`.
+
+### 4.2 The boot image
+
+```sh
+# where the OpenHarmony tree is (its native SDK and its mbedtls are used). The script
+# writes next to itself, so run it in a copy:
+cp ports/larry/platform/build-first-stage.sh ports/larry/platform/larry-init.c \
+   ports/larry/platform/metadata_format.h WORK/
+(cd WORK && OH_SOURCE=OH_ROOT sh build-first-stage.sh)      # -> WORK/init-larry
+
+# on the development host
+git clone https://android.googlesource.com/platform/system/tools/mkbootimg WORK/mkbootimg
+git -C WORK/mkbootimg checkout --detach d2bb0af5ba6d3198a3e99529c97eda1be0b5a093
+python3 ports/larry/platform/build-boot.py --backup BACKUP --mkbootimg WORK/mkbootimg \
+    --runtime OH_ROOT/out/fajita/packages/phone/images/ramdisk.img \
+    --kernel Image --first-stage WORK/init-larry --lz4 "$(command -v lz4)" --out IMAGES
+```
+
+`build-boot.py` takes the header and the command line from the stock `boot_a` image in
+`BACKUP`, puts in the new kernel, and builds the ramdisk from OpenHarmony's with two changes:
+`init` is the first stage of section 3, and `etc/fstab.required` names `loop4` for the root
+and `loop5` for `/vendor`. It adds `hardware=larry default_boot_device=soc/4804000.ufshc` to
+the command line, compresses the ramdisk the way the phone's vendor ramdisk is compressed,
+checks that the two decompress as one stream, and writes `boot-oh7-larry.img` (boot header
+version 3) and `oh7-ramdisk.cpio.gz`.
+
+Status, in three parts:
+
+- The boot image of the first install (2026-11-28, kernel with patch `0001` only) has the
+  plain first stage: the `init` of its ramdisk is the 26216-byte `init-larry` kept beside
+  it, and its command line ends the way `build-boot.py` writes it. Neither script was run
+  again for this guide, so it is not checked that `larry-init.c` as committed is exactly
+  the source of that binary. `flash-platform.py` flashed the image and the phone restarted
+  into it. Nothing could be seen of that boot: no USB device appeared for about two and a
+  half minutes, and then the phone was in the bootloader again. The log does not say why.
+- Every boot that was observed, from the next one on, used boot images of the first session
+  whose first stage has the same mapping code (their boot traces show its messages) plus a
+  reporter that sends the kernel log over USB. The source of that variant is **not in this
+  repository**. The boot image on the phone today is one of those: its ramdisk differs from
+  the scripted one in exactly one of 244 entries, `init` (75696 bytes against 26216), and
+  its kernel has both patches.
+- So the combination "first stage as committed, kernel with both patches" has **not run** on
+  the phone. Whether the hdc connection comes up with the plain first stage is not known
+  either: the reporter of the other variant uses the same USB controller during the boot.
+
+### 4.3 The system image
+
+```sh
+cp OH_ROOT/out/fajita/packages/phone/images/system.img WORK/system-larry.img
+sh ports/larry/platform/adapt-system.sh WORK/system-larry.img
+python3 ports/larry/devmode/make_delta.py WORK/system-larry.img WORK/devmode
+#   -> WORK/devmode/system-devmode.img
+sh ports/larry/gpu/make-stage.sh GPU_OUT WORK/gpu-stage         # GPU_OUT: section 4.5
+python3 common/tools/patch_image.py WORK/devmode/system-devmode.img IMAGES/system-larry.img \
+    WORK/gpu-stage/system
+```
+
+1. `adapt-system.sh` checks the hash of the copy (section 1.3) and removes the init
+   configurations of four OnePlus 6 modem services (`rmtfs`, `pd-mapper`, `tqftpserv`,
+   `qrtr-ns`). The N30 starts its own from the vendor image. **Done as written**: the
+   system image of the first install is the build's image without exactly these four
+   files, and the script as committed, run again on 2026-11-29 on a copy of the build's
+   image, gives that image file by file.
+2. `make_delta.py` forces developer mode on. This kernel has no `/proc/dsmm/developer`, the
+   file OpenHarmony's init reads the developer-mode state from, so without the change `hdcd`
+   exits at once and there is no shell. The script rewrites `/system/etc/param/hdc.para` in
+   place, same length, so one 4096-byte block of the image changes. **Done as written, on
+   another base**: on the phone it was applied to the system image the first session had
+   left there (the output of step 1 with that session's changes by hand, see below), and
+   flashed as a one-block sparse image (`devmode/apply.py`, section 8.3). Run on that
+   base, the script as committed reproduces the port's image and both sparse files bit
+   for bit.
+3. The five GPU libraries (section 4.5) go into `/system/lib64` in place of the Mesa
+   libraries that are there. **Done as written** (`patch_image.py` made the system image
+   that is on the phone).
+   The image is named `system-larry.img` here because that is the name `flash-platform.py`
+   looks for.
+
+What the phone's system image has in addition, **done by hand** in the first session, with no
+script: the power manager library rebuilt with
+[`platform/0006-boot-display-grace.patch`](../platform/0006-boot-display-grace.patch) and
+one line in `/system/etc/param/powermgr.para` (`const.power.boot_display_grace_ms = 120000`);
+a directory `/system/lib64/dri` with three links left from the software-rendering Mesa
+install; and mode 755 instead of 644 on `libEGL_mesa.so`. The image was not tested without
+them.
+
+### 4.4 The vendor image
+
+```sh
+# 1. the base: the OnePlus 6 build's vendor image with the N30's board files
+python3 ports/larry/platform/build-vendor.py OH_ROOT/out/fajita/packages/phone WORK/vendor0
+#    -> WORK/vendor0/vendor.img and WORK/vendor0/data.img (an empty 1536 MiB ext4, label ohdata)
+
+# 2. the binaries of the bridge layer (BINARIES.md lists each one)
+OHOS_NDK=OHOS_NDK OH_ROOT=OH_ROOT KERNEL_SRC=KERNEL_SRC ports/larry/build-ndk.sh
+#    on the build machine, in a checkout of this repository:
+OH_ROOT=OH_ROOT python3 ports/larry/audio/build_adapter.py
+OH_ROOT=OH_ROOT python3 ports/larry/sensors/build_oh.py vdi
+OH_ROOT=OH_ROOT python3 ports/larry/misc/build_oh.py vdi
+#    and the composer, section 4.6. Bring the out/ directories together in one checkout.
+
+# 3. the bridge layer into the image
+sh ports/larry/vendor/stage-binaries.sh
+python3 ports/larry/vendor/build_vendor.py WORK/vendor0/vendor.img WORK/vendor1.img
+
+# 4. the GPU libraries and the init configuration that selects them
+sh ports/larry/gpu/add-vendor-dir.sh WORK/vendor1.img
+python3 common/tools/patch_image.py WORK/vendor1.img IMAGES/vendor.img \
+    WORK/gpu-stage/vendor u:object_r:vendor_lib_file:s0
+cp WORK/vendor0/data.img IMAGES/data.img
+```
+
+1. `build-vendor.py` removes the OnePlus 6 board files from the vendor image, keeps six of
+   its driver hosts, and adds the N30's: `fstab.larry` (`/data` on `loop6`),
+   `init.larry.cfg`, `init.larry.usb.cfg`, product and hardware parameters. **Not run** in
+   this form. An earlier version of it made the vendor image of the first install: that
+   image has two driver hosts where the script now keeps six, and no backlight lines in
+   `init.larry.cfg`. The script here needs the build's package directory and was not run
+   for this guide. Steps 3 and 4 replace both of those files.
+2. **Done as written** for all of them during the port. Of the copies here, `build-ndk.sh` was
+   run again on 2026-11-29: 12 of the 13 files it builds for the image came out bit-identical
+   to the phone's, and `pd-mapper` is a later build variant ([`BINARIES.md`](BINARIES.md)).
+   The three builds against the OpenHarmony tree were changed only to take the tree from
+   `OH_ROOT` and were not re-run after that.
+3. `vendor/build_vendor.py` writes everything under `vendor/stage/` into a copy of the base:
+   the scripts that mount the phone's Android partitions and start its drivers, the init
+   and driver-host configurations, and the binaries. **Done as written**: it made
+   `vendor-bridge1` to `vendor-bridge4`.
+4. **Done as written** for `patch_image.py` and the stage. `add-vendor-dir.sh` was written
+   afterwards, see below; it was run on image copies only.
+
+What the phone's vendor image has that these four steps do not give. The port did not start
+from the output of step 1 but from a vendor image the first session had worked on by hand:
+
+- `lib64/passthrough/libdisplay_buffer_vendor.z.so`, the buffer allocator, rebuilt with the
+  `display_gralloc` parts of `platform/` patches `0001` and `0004`. **Done by hand, no
+  script.** Those parts make the allocator open the DRM render node instead of the
+  display's primary node, at the first allocation, and leave the DRM master role to the
+  composer. The only images that ran with the OnePlus 6 build's library were those of the
+  first install, which also had the unpatched composer, and their renderer failed during
+  EGL setup (section 5). So expect to need this library. It can be built the way
+  `build_composer.py` builds the composer, from the recorded commands of this library;
+  nobody has written that down as a script.
+- the directory `/vendor/lib64/chipsetsdk` with its six links, which came with the
+  software-rendering Mesa. `add-vendor-dir.sh` now creates the same directory; without it
+  `patch_image.py` stops with "directory missing in the image".
+- the composer library, then with patches `0001`, `0003`, `0004` and `0005`. Section 4.6
+  replaces it.
+
+### 4.5 Mesa for the Adreno 619
+
+```sh
+# on the build machine. TOP: a directory that holds build-gpu.sh and patches/ and that the
+# container sees under the same path; it defaults to the script's own directory.
+OH_ROOT=OH_ROOT bash ports/larry/gpu/build-gpu.sh        # -> TOP/out  (= GPU_OUT above)
+```
+
+The script clones the OpenHarmony Mesa 25.0.7 fork at commit `4b39f42`, applies
+`gpu/patches/0001` to `0027`, and builds zink (GLES on Vulkan) and Turnip with its KGSL
+backend with the OpenHarmony tree's compiler. The compile runs in a Docker container
+(`CONTAINER`, default `oh`). [`notes/gpu.md`](notes/gpu.md) has the options, the reasons,
+the five defects found on the way and every test.
+
+Status: **done as written** in the port's working directory, including one run from an empty
+directory. That run gave three of the five libraries bit-identical to the tested build; the
+other two differ in the commit id they embed and in the output order of Mesa's code
+generators, and passed the tests on the phone. The copy here differs from that script in
+taking the tree from `OH_ROOT`, and in the author line of patches `0002` and `0023`; it was
+**not re-run** after either change.
+
+Both images have to carry the same build of the libraries, and both have to be on the phone
+together. With the libraries replaced and the old init configuration left in place the
+system has no EGL at all ([`notes/gpu.md`](notes/gpu.md), 6.7).
+
+### 4.6 The display composer and the `platform/` patches
+
+| Patch | Applies to | Built into |
+|---|---|---|
+| `0001-open-n30-drm-card` | OpenHarmony `device/soc/qualcomm/sdm845/hardware/display` | composer library, buffer library |
+| `0002-mesa-n30-software-display` | Mesa | the software renderer of the first images; `gpu/patches/0001` carries it now |
+| `0003-drm-plane-geometry` | display | composer library |
+| `0004-n30-render-node-and-panel` | display | composer library, buffer library |
+| `0005-preserve-active-scanout` | display | composer library |
+| `0006-boot-display-grace` | `base/powermgr/power_manager` | power manager library in the system image (section 4.3) |
+| `0007-keep-panel-powered` | display | composer library |
+| `0008-detach-planes-at-power-down` | display | composer library |
+
+The composer library `libdisplay_composer_vendor.z.so`:
+
+```sh
+# on the build machine
+mkdir -p WORK/tree/device/soc/qualcomm/sdm845/hardware/display
+cp -R OH_ROOT/device/soc/qualcomm/sdm845/hardware/display/src \
+      WORK/tree/device/soc/qualcomm/sdm845/hardware/display/
+for n in 0001 0003 0004 0005 0007 0008; do
+    (cd WORK/tree && patch -p1 < REPO/ports/larry/platform/$n-*.patch)
+done
+OH_ROOT=OH_ROOT python3 ports/larry/platform/build_composer.py \
+    WORK/tree/device/soc/qualcomm/sdm845/hardware/display/src/display_device \
+    ports/larry/platform/out/composer RECIPE_DIR
+```
+
+`REPO` is the top of this repository. `build_composer.py` does not run the OpenHarmony build.
+It repeats the compile and link commands that build recorded for this library, with the
+sources from the first argument and every output in the second. `RECIPE_DIR` holds those
+recorded commands in three files, `commands.json`, `link.txt` and `deps.rsp`; the head of the
+script says what each is. They were taken from the build's ninja files during the port. They
+are **not in this repository** and taking them is not scripted. The recorded commands carry
+the absolute path of the tree they came from, and the script stops if that is not
+`OH_ROOT/out/fajita`: they have to be recorded from the tree that is used.
+
+Status: **done as written** with the copy here on 2026-11-29, on the build machine, with
+sources that had the six patches: the result is the library on the phone, SHA-256
+`e54397874d257abb210a213c69ce1ca897d847e91035f3b90bcd6228e2f4b04c`, 149008 bytes. With the
+sources before `0008`, the same recipe gave the library of the image before
+(`2a5da570…407c9d`, 147752 bytes), and with the sources before `0007` the library of the
+image before that (`6ffdd9b0…e4b172`), bit for bit.
+
+The `patch` loop itself is reconstructed. It was checked on 2026-11-29 with the port's copy
+of the composer sources: with the four older patches taken out and those four and `0007`
+applied again, the result equals the patched sources, with the `patch` of macOS and with
+GNU patch 2.7.6. `0008` applied on top of that the same way gives the sources the library
+on the phone was built from, with the `patch` of macOS and with GNU patch 2.8. That the
+tree's directory equals that copy before the patches was not compared, and the
+`display_gralloc` parts of `0001` and `0004` were not applied in that check (the copy has
+no such directory).
+
+`0007` is made by [`platform/keep_powered.py`](../platform/keep_powered.py) from the
+sources as they are after `0005`; the patch file here is its output. `0008` is the plain
+difference between the sources after `0007` and the edited sources. What the two do, and
+why `0008` was needed, is known issue 1 of [`../README.md`](../README.md).
+
+### 4.7 Which images are on the phone
+
+| Partition | Image | SHA-256 | How it got there |
+|---|---|---|---|
+| `boot_a` | a boot image of the first session, 46833664 bytes (section 4.2) | `59674080fdb9e1beab3477a77dce441259c43ccbe8b371c28aceafb8588d33b1` | fastboot, last on 2026-11-28 |
+| `ohroot_a` | `system-gpu.img` | `e8f417d7c6b90525dcd0e17f43f61a89b57ed1d937104e9f76fc55e942fadbbc` | `sync_image.py`, 2026-11-29 |
+| `ohvendor_a` | `vendor-bridge6-plane-detach.img` | `692ff2889669d6f609b95b0485755eb36ad42a83d84122b166428fa476ab904f` | `sync_image.py`, 2026-11-29 |
+| `ohdata_a` | made empty at the first install; OpenHarmony's data since | | fastbootd, 2026-11-28 |
+
+The two OpenHarmony partitions were read back from the phone on 2026-11-29 and hash to these
+images. The images are kept outside the repository.
+
+How each was made, step by step:
+
+- system: `system.img` of the build → `adapt-system.sh` → changed by hand in the first
+  session (section 4.3; it had also set `GALLIUM_DRIVER=softpipe` for the render service
+  in `/system/etc/init/graphic.cfg`) → `make_delta.py` → the one block of `graphic.cfg`
+  put back to the build's own, written on the running phone with `dd` by hand →
+  `patch_image.py` with the GPU libraries.
+- vendor: `build-vendor.py` in one of its versions → changed by hand in the first session
+  (section 4.4) →
+  `vendor/build_vendor.py` → `patch_image.py` with the GPU libraries → `patch_image.py`
+  with the composer as it was with patch `0007` and the new `larry-touchd` →
+  `patch_image.py` with the composer of section 4.6.
+
+### 4.8 How far the scripts alone get
+
+Measured on 2026-11-29: both images were made again from the two images of the first
+install with scripts of this repository only (`vendor/build_vendor.py`,
+`gpu/add-vendor-dir.sh`, `devmode/make_delta.py`, `common/tools/patch_image.py`) and
+compared file by file with the images on the phone. The first install's system image is
+what `adapt-system.sh` gives. Its vendor image comes from an earlier `build-vendor.py`
+(section 4.4), so the script as it is here is not part of this measurement.
+
+- vendor image: all 360 entries of the phone's image are there, with the same SELinux
+  labels. Content differs in `libdisplay_buffer_vendor.z.so` (section 4.4), in
+  `bin/pd-mapper` (build variant) and in one comment line of `bin/larry-guard.sh`. The mode
+  differs on three files.
+- system image: content differs in `powermgr.para` and `libpowermgrservice.z.so`, the
+  directory `lib64/dri` is missing, and `libEGL_mesa.so` has mode 644 instead of 755
+  (section 4.3).
+- boot image: the first stage (section 4.2).
+
+A phone with exactly these differences has not been booted. Images rebuilt from the same
+inputs are equal file by file but not bit by bit: `debugfs` stamps the time on what it
+writes.
+
+The comparison was made with the vendor image that was on the phone at that time
+(`vendor-bridge5-keep-powered.img`). The image on the phone now differs from that one in a
+single file, the composer library of section 4.6.
+
+## 5. The first flash, through fastboot
+
+`IMAGES` has to hold exactly these names, and their hashes:
+
+```sh
+cd IMAGES && shasum -a 256 boot-oh7-larry.img system-larry.img vendor.img data.img > SHA256SUMS
+```
+
+With the phone in the bootloader's fastboot mode, LineageOS's boot image still on `boot_a`,
+and slot A active:
+
+```sh
+python3 ports/larry/platform/flash-platform.py --serial SERIAL --images IMAGES --backup BACKUP
+```
+
+What it does, in order:
+
+1. checks the hashes of the four images and that `BACKUP` is a capture of a CPH2513 on
+   slot A;
+2. in the bootloader: product `holi`, current slot `a`; then `fastboot reboot fastboot`,
+   which starts fastbootd from the LineageOS boot image;
+3. in fastbootd: current slot `a`, no snapshot update pending, `super` 12884901888 bytes,
+   `boot_a` as large as the saved image;
+4. creates `ohroot_a`, `ohvendor_a` and `ohdata_a` with the sizes of the images, or checks
+   that they exist with exactly those sizes;
+5. flashes the three images with `fastboot -S 32M flash`. On a later run it leaves an
+   `ohdata_a` that was already initialised alone;
+6. `fastboot reboot bootloader`, checks again, flashes `boot-oh7-larry.img` to `boot_a`, and
+   reboots.
+
+From step 6 on the phone starts OpenHarmony. LineageOS's partitions are all still there, and
+its boot image is in `BACKUP`.
+
+Status: **done as written** on 2026-11-28 with the first image set: the system image straight
+from `adapt-system.sh`, the vendor image from an earlier `build-vendor.py`, the boot image
+with the plain first stage. The install log shows the steps above, and what `-S 32M` is
+for: a first attempt with 256 MB pieces failed at the second piece of the system image
+(`usb_write failed`); in 32 MB pieces all 68 went through.
+
+That image set did not get as far as a picture. Nothing was seen of its first boot
+(section 4.2). In the boots the first session then observed with its reporting first
+stage, OpenHarmony's init ran both of its stages, loaded the security policy and started
+`foundation` and `render_service`, and the phone rebooted after the renderer failed
+during EGL setup. The first picture came later in that session, after it had put in, by
+hand, the display patches of section 4.6, the buffer library of section 4.4 and a
+software renderer.
+
+With the images of section 4 it was **not run**. The phone's later images arrived another
+way: test flashes of the first session with scripts of its own, one block through
+`devmode/apply.py`, and then the loop of section 7.
+
+Running it again on a phone that already has OpenHarmony needs one step first: step 2 only
+reaches fastbootd while the LineageOS boot image is on `boot_a`, so flash `BACKUP/boot_a.img`
+there before. **Not run** in this form.
+
+## 6. The first boot
+
+What a good boot looks like, from the boots that were observed:
+
+- OpenHarmony reported its boot complete between 33.5 and 35.6 seconds of kernel uptime in
+  the four boots the first session's record gives a figure for (software rendering).
+- With the bridge images, `reboot_oh.py` reported the shell usable 30 or 31 seconds after
+  `fastboot reboot` on each of the seven reboots it timed on 2026-11-29. The tool waits until
+  the phone has been up for more than 22 seconds, because the hdc daemon answers once
+  earlier in the boot and USB is then set up again.
+- The bridge writes its progress to `/dev/.larry.log`. On the boot of 2026-11-29 that the
+  check below was recorded on: Android partitions mounted and 412 firmware files linked at
+  5.7 s, sound card at 11.0 s, sensor daemon at 11.9 s, `wlan0` at 14.8 s.
+
+Check it from the host:
+
+```sh
+hdc list targets                                   # the serial number shows up
+hdc -t SERIAL shell cat /dev/.larry.log
+OHOS_NDK=OHOS_NDK OH_ROOT=OH_ROOT KERNEL_SRC=KERNEL_SRC ports/larry/build-ndk.sh   # test tools, once
+SERIAL=SERIAL sh ports/larry/tools/push_test_tools.sh
+SERIAL=SERIAL sh ports/larry/tools/check_drivers.sh        # "quick" as argument: first five parts only
+```
+
+`check_drivers.sh` prints the boot log, the state of the DSPs and the modem, the services
+and driver hosts, device nodes and the clock, and then exercises the sensors, the vibrator
+and Bluetooth through OpenHarmony's own services. **Done as written**, after every boot of a
+new image on 2026-11-29; the copy here was run on the phone in its `quick` form.
+
+None of this says whether the glass shows the picture. A screenshot is drawn again by the
+render service, and the scan-out buffer (`fbdump`) is what is sent to the panel, not what
+the panel shows. Since 2026-11-29 there is a check that needs nobody at the phone:
+`tools/tp_picture.sh` on the phone, with `tools/fbpaint.c`, `tools/panel_cycle.sh` and
+`tools/tp_picture.py`, reads the touch sensor's raw capacitance map while patterns are
+painted into the scan-out buffer. It was measured in both states, with a picture on the
+glass and without, and tells them apart; known issue 1 of [`../README.md`](../README.md)
+has the figures and the commands. `push_test_tools.sh` above puts its three files on the
+phone.
+
+Then reboot once through the bootloader (section 7, step 3) so that the try counter of
+slot A is full again: the first boot has used one of seven (section 8.1).
+
+If no hdc target appears, there is nothing on the phone to look at from the host with the
+boot image as the scripts build it. `devmode/watch.py OUT_DIR` waits for the target and, with
+the first session's boot images only, saves their USB boot report. The way back is section 8.
+
+## 7. Every change after that, without touching the phone
+
+Once OpenHarmony runs with an hdc shell, images are changed from the host and written from
+the running phone. Nobody has to press a key. This is development tooling, not an update
+mechanism.
+
+```sh
+export SERIAL=SERIAL
+
+# 1. make NEW.img from OLD.img, the image that is on the phone now
+python3 common/tools/patch_image.py OLD.img NEW.img STAGE_DIR [LABEL_FOR_NEW_FILES]
+#    or, for the whole bridge layer:  python3 ports/larry/vendor/build_vendor.py BASE.img NEW.img
+
+# 2. write the blocks that differ, from the running phone
+python3 ports/larry/tools/sync_image.py ohvendor_a OLD.img NEW.img [--freeze PROCESS]
+#    (or ohroot_a for the system image)
+
+# 3. reboot through the bootloader, with the guard
+python3 ports/larry/tools/reboot_oh.py --guard
+
+# 4. check
+sh ports/larry/tools/check_drivers.sh
+```
+
+1. `patch_image.py` replaces or adds the files of `STAGE_DIR` in a copy of an image. A file
+   that exists keeps its mode, owner and label. `STAGE_DIR` is laid out like the image.
+2. `sync_image.py` reads from the phone where the partition lies inside `super` (the
+   mappings of `loop4` and `loop5`), and then:
+   - the partition on the phone must hash to `OLD.img`, or nothing is written;
+   - the 4 KiB blocks that differ go to `/data/local/tmp/sync` and are written with `dd`
+     through `/dev/block/oh-super`;
+   - the caches are dropped, the whole partition is read back, and it must hash to
+     `NEW.img`.
+
+   The partition stays mounted while this runs, and the kernel goes on serving old blocks
+   from its cache: **reboot right after**. `--freeze PROCESS` stops a process just before the
+   write. It is for a write that replaces libraries a critical service has mapped: the
+   service would crash on the changed pages, and five crashes of a critical service make
+   init reboot the phone. The port froze `render_service` for the GPU libraries and
+   `composer_host` for the composer.
+
+   `OLD.img` has to be the very file that is on the phone. A rebuild from the same inputs
+   will not do (section 4.8). Keep every image that has been on the phone.
+3. `reboot_oh.py` asks OpenHarmony to reboot to the bootloader, runs `fastboot set_active a`
+   there (section 8.1), and boots again. With `--guard` it first creates
+   `/data/larry-guard-armed` on the phone. While that file is there, `larry-guard.sh` in the
+   vendor image sends the phone to the bootloader by itself if no host has removed the file
+   three minutes into the boot, and at once on a second boot. The tool removes the file as
+   soon as the shell answers. `--hold` leaves it armed, for an image that may come up and
+   then die; remove it within three minutes:
+   `hdc -t SERIAL shell 'rm -f /data/larry-guard-armed /data/larry-guard-booted; sync'`.
+4. Section 6.
+
+Status: **done as written** on 2026-11-29. Six vendor images and one system image went onto
+the phone this way: 0.15 to 0.4 MiB of changed blocks for a change in the bridge layer or
+the composer, 24.1 and 23.8 MiB for the two GPU images. Every one of those boots came up. The guard was armed
+each time and never had to act: neither the return after three minutes nor the return on
+a second boot has run on the phone. What `reboot_oh.py` does when the phone comes back in
+the bootloader instead of booting, and the refusals of `sync_image.py` (the phone does not
+hold `OLD.img`, wrong image size, mapping not on `super`), were tested against a stand-in
+for the phone: stub `hdc` and `fastboot` programs and a file in place of `super`.
+
+Of the copies in this repository: `sync_image.py` was run on the phone on 2026-11-29, read
+the three mappings (`loop4`: 5292163072 + 2684354560, `loop5`: 7976517632 + 209715200, both
+on `/dev/block/oh-super`) and stopped at "phone already has NEW". `check_drivers.sh quick`
+ran. `reboot_oh.py` was run only as far as its argument check.
+
+The two scripts in the vendor image have switches of their own, files that the hdc shell can
+create: `/data/larry-skip-modem` (no modem, no Wi-Fi), `/data/larry-skip-wlan`,
+`/data/larry-skip-sensors`, `/data/larry-skip-gpu` (the GPU's device node stays closed, and
+Mesa falls back to its software path, which is far too slow to use and only keeps the
+system drawing). And a breaker: if a boot dies in its first 40 seconds, the next one skips
+the whole driver bridge and the GPU once, so the phone comes up and can be looked at. The port's
+logs show none of these switches, nor the breaker, in action on the phone: treat them as
+untested.
+
+## 8. Ways back
+
+### 8.1 The try counter of slot A
+
+Slot A has never been marked "successful". So the bootloader takes one of seven tries on
+every boot that did not pass through `fastboot set_active a`. At zero it marks slot A
+unbootable and makes slot B the current one.
+
+- `fastboot set_active a` puts the counter back to seven and makes slot A bootable again.
+  `reboot_oh.py` does it on every reboot. **Done as written**, on every reboot of 2026-11-29
+  (the counter went from 6, once 5, back to 7 each time).
+- A reboot by any other way (the power key, `reboot` in the shell, a crash) costs one try.
+- The flag is one bit in the partition table of the boot storage unit (`/dev/block/sde`).
+  [`tools/slot_flag.py`](../tools/slot_flag.py) works out, from a dump and without writing
+  anything, the four blocks that would set it. They have **not** been written: a damaged
+  table there cannot be repaired over fastboot. That is the owner's decision.
+
+### 8.2 Slot B is not a way back into Android
+
+The port's notes called slot B "LineageOS". The evidence does not support relying on that:
+
+- Nobody watched a boot of slot B during the port.
+- The bootloader reports slot B as successful, bootable, with seven tries. Its `dtbo`,
+  `vendor_boot`, `abl`, `xbl` and `xbl_config` are byte for byte those of slot A. Its boot
+  image is not the one that was on `boot_a` under LineageOS.
+- The partition table of `super` saved on 2026-11-29 lists the same nine `_a` partitions in
+  both of its copies and no `_b` partition at all. An Android started from slot B has no
+  system partition to mount.
+- The one time slot A ran out of tries, in the first session, its record says that the
+  bootloader then reported slot B active, slot A unbootable and no tries left on A, and
+  that selecting A again gave the seven tries back. It does not say that anything booted
+  from slot B.
+- Before the install it was no different. The first session's record says of the capture
+  of 2026-11-27 that the slot B entries of `super` lie on the same sectors as slot A's
+  (`system_b` and `odm_a` both start at sector 2048), so slot B had no system of its own
+  then either.
+
+So if the phone ends up on slot B: get it into the bootloader's fastboot mode (by hand if
+it does not go there itself; the key combination is not in the port's records) and run
+`fastboot set_active a`.
+
+### 8.3 OpenHarmony does not come up, or comes up broken
+
+In the order to try:
+
+1. The guard, if it was armed: the phone is in the bootloader by itself within three
+   minutes. It has not had to do this on the phone so far (section 7).
+2. If there is a shell: write the previous image back with `sync_image.py`, with the two
+   images swapped, and reboot. **Not run** on the phone in that direction; against the
+   stand-in of section 7 it gave the old image back.
+3. From the bootloader, without a shell. The bootloader's own fastboot cannot write
+   `ohroot_a` or `ohvendor_a`; fastbootd can, and it is in the LineageOS boot image:
+
+   ```sh
+   fastboot -s SERIAL flash boot_a BACKUP/boot_a.img        # LineageOS boot image, for its fastbootd
+   fastboot -s SERIAL reboot fastboot
+   fastboot -s SERIAL -S 32M flash ohvendor_a GOOD-VENDOR.img    # and/or ohroot_a
+   fastboot -s SERIAL reboot bootloader
+   fastboot -s SERIAL flash boot_a OH-BOOT.img              # the OpenHarmony boot image again
+   fastboot -s SERIAL set_active a
+   fastboot -s SERIAL reboot
+   ```
+
+   [`devmode/apply.py`](../devmode/apply.py) does exactly these steps for one small sparse
+   image, with checks before each and with the OpenHarmony boot image put back if a step
+   fails. **Done as written** with it once, on 2026-11-28, for the developer-mode block
+   (4 KB). With a whole image the sequence was run only as part of the first install.
+
+Older images that have run on this phone, newest first:
+
+| System + vendor | What it is | Ran on the phone |
+|---|---|---|
+| `system-gpu.img` + `vendor-bridge5-keep-powered.img` | GPU, with the composer that never powers the panel down: screen off is backlight off only | 2026-11-29, 12:18 to 13:52, one boot |
+| `system-gpu.img` + `vendor-bridge4-gpu.img` | GPU, with the composer that powers the panel down and leaves its plane attached: after the first screen-off the glass stays black until a reboot | 2026-11-29, 02:56 to 12:18, two boots |
+| `system-llvmpipe.img` + `vendor-bridge3.img` | software rendering (llvmpipe), with the same composer | 2026-11-29, about ten minutes |
+
+The port's notes name `system-llvmpipe.img` + `vendor-bridge4.img` as the software-rendering
+pair. `vendor-bridge4.img` itself was never on the phone, only its GPU variant was.
+
+A vendor image built on `vendor-bridge4` or anything older brings the black panel back, and
+one built on `vendor-bridge5-keep-powered` never powers the panel down. Every later vendor
+image has to start from `vendor-bridge6-plane-detach` or carry its two files
+(`lib64/libdisplay_composer_vendor.z.so`, `bin/larry-touchd`).
+
+### 8.4 Back to LineageOS
+
+```sh
+fastboot -s SERIAL flash boot_a BACKUP/boot_a.img
+fastboot -s SERIAL set_active a
+fastboot -s SERIAL reboot
+```
+
+Nothing of LineageOS's own was changed by the install: its logical partitions, its
+`userdata` and its vendor boot image are as they were, and the three OpenHarmony partitions
+are extra entries in the table.
+
+Status: writing the saved `boot_a` back booted LineageOS twice on 2026-11-28, **before**
+OpenHarmony's partitions were created. It has **not been run** since. That LineageOS still
+boots with the three extra partitions in `super` follows from the above and is not tested.
+
+Removing the three partitions again, or restoring `super` from the capture, was never
+tried.
+
+## 9. Limits that were kept, and why
+
+- **Partitions that are never written**: the modem's storage (`modemst1`, `modemst2`, `fsg`,
+  `fsc`), the OPLUS copies of it (`oplusdycnvbk`, `oplusstanvbk_a`, `oplusstanvbk_b`) and
+  `persist`. They are the only copy of the radio calibration, the phone's identity and the
+  sensor calibration. The modem's storage service runs on copies in RAM, so what the modem
+  writes is gone at the next boot. The sensor daemon gets a copy of its registry in `/data`,
+  made once from `persist` mounted read-only. Android's own partitions are mounted read-only
+  and nothing here writes them.
+- **The partition table of the boot storage unit** is not written (section 8.1).
+- **A boot image is not flashed with nobody at the phone.** `fastboot boot` does not exist
+  here, so a new kernel or first stage has to go to `boot_a`. If it hangs there is no shell,
+  the guard cannot act (it is a script inside OpenHarmony), and only the keys lead to the
+  bootloader. The boot image on the phone has not been replaced since 2026-11-28.
+- **The kernel does not suspend.** `larry-bridge.sh` takes the wake lock `larry_no_suspend`
+  at boot and never releases it. Nothing has shown that this kernel resumes under
+  OpenHarmony, and a phone that does not come back needs a hand. Screen off and on is
+  therefore not suspend and resume.
+- **SELinux is permissive**, with OpenHarmony's policy loaded. Nothing was tested in
+  enforcing mode.
+- **The sync tool is not an update mechanism.** It writes blocks under a mounted file
+  system and depends on a reboot right after. The port has no tested in-system update.

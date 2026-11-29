@@ -7,16 +7,20 @@
 | [`manifests/oh70-full-pinned.xml`](manifests/oh70-full-pinned.xml) | the same for the OpenHarmony 7.0 tree |
 | [`patches/oh/<project path>/`](patches/oh) | patches for OpenHarmony projects, in the directory layout of the source tree |
 | [`patches/port-7.0/`](patches/port-7.0) | the community port's own patches that needed a rebase onto 7.0 (same file names as the port's) |
+| [`tools/patch_image.py`](tools/patch_image.py) | replaces or adds files in a copy of an ext4 image (an OpenHarmony system or vendor image); needs e2fsprogs |
+| [`tools/ui.py`](tools/ui.py) | drives a phone's OpenHarmony screen by its visible text, through hdc |
 
 ## Who uses it
 
 The OnePlus 6 scripts ([`ports/enchilada/scripts`](../ports/enchilada/scripts)) create the source tree from the
 manifests (`01-sync.sh`, `verify-pins.sh`) and apply the patches (`03-apply-patches.sh`). They find this directory
-through `COMMON_DIR` in their `config.sh`; nothing in here is run by itself.
+through `COMMON_DIR` in their `config.sh`; nothing under `manifests/` or `patches/` is run by itself. They do not
+use `tools/` so far.
 
 The Nord N30 5G ([`ports/larry`](../ports/larry)) has no OpenHarmony product of its own: its system image is the
 image of this same build (product `fajita`), adapted afterwards, and its vendor image starts from this build's
-vendor image. So it depends on everything here without running any of it.
+vendor image. So it depends on the manifests and patches without running anything from them. The two tools in
+`tools/` were written for it; nothing in them is specific to the model.
 
 ## What "shared" means here
 

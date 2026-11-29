@@ -16,14 +16,15 @@ common/                  shared by every model
   manifests/             the OpenHarmony source trees, pinned commit by commit
   patches/oh/            patches for OpenHarmony projects
   patches/port-7.0/      the OnePlus 6/6T community port's own patches, rebased onto OpenHarmony 7.0
+  tools/                 host tools that do not depend on the model (files into an ext4 image, the screen by its text)
 ports/<codename>/        one phone model: kernel patches, build, install and boot scripts, tools, documents
   enchilada/             OnePlus 6
   larry/                 OnePlus Nord N30 5G
 ```
 
-- **`common/`** holds what does not depend on the phone in the hand: which OpenHarmony sources are built, and the
-  patches to them. [common/README.md](common/README.md) says what is in it, who uses it and what "shared" means
-  for the board files among those patches.
+- **`common/`** holds what does not depend on the phone in the hand: which OpenHarmony sources are built, the
+  patches to them, and two host tools. [common/README.md](common/README.md) says what is in it, who uses it and
+  what "shared" means for the board files among those patches.
 - **`ports/<codename>/`** holds everything that is one model's own: its kernel, boot image, partition layout,
   flashing, hardware bring-up and the record of how it was done. Each has a `README.md` with its status and its
   instructions, and says where its commands are run from.

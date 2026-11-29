@@ -9,12 +9,16 @@ copying it, and what was left out of the repository.
 Paths are relative to `ports/larry/` unless they start with `common/`.
 
 The hashes are the first 12 hex digits of the SHA-256 of the file inside the vendor image
-that was on the phone on 2026-11-29 (`vendor-bridge5-keep-powered.img`, SHA-256
-`4cfb90be…1bb266`; images are kept outside the repository).
+that is on the phone since 2026-11-29 (`vendor-bridge6-plane-detach.img`, SHA-256
+`692ff288…ab904f`; images are kept outside the repository). All but the composer's were
+read from the image before it (`vendor-bridge5-keep-powered.img`, `4cfb90be…1bb266`), from
+which this one was made by replacing the composer library alone.
 
 **Rebuilt: identical** means: built on 2026-11-29 from a copy of this directory with the
 scripts as committed (OpenHarmony native SDK 26.0.0.105, API 26, clang 15.0.4, on macOS)
-and compared byte for byte with the file in that image.
+and compared byte for byte with the file in that image. The NDK builds were run a second
+time from the committed layout (`ports/larry` beside `common`), with the same result. The
+composer was rebuilt on the build machine, with the OpenHarmony tree's own compiler.
 
 ## What the builds need
 
@@ -57,7 +61,7 @@ of the same layer are text and are in `vendor/stage/` already.
 | `/vendor/lib64/libaudio_capture_adapter.z.so` | 78136 | `c342b01ddb9a` | same | same | not rebuilt |
 | `/vendor/lib64/libhdi_sensor_impl.z.so` | 34840 | `1cffcaf38b96` | `sensors/larry_sensor_vdi.cpp` | `sensors/build_oh.py` (needs `OH_ROOT`) | not rebuilt |
 | `/vendor/lib64/libhdi_vibrator_impl.z.so` | 17864 | `dedb5a12f39f` | `misc/vibrator/larry_vibrator_vdi.cpp` | `misc/build_oh.py` (needs `OH_ROOT`) | not rebuilt |
-| `/vendor/lib64/libdisplay_composer_vendor.z.so` | 147752 | `2a5da570fa4f` | the tree's `device/soc/qualcomm/sdm845/hardware/display/src/display_device` with `platform/` patches 0001, 0003, 0004, 0005 and 0007 | `platform/build_composer.py` (needs `OH_ROOT` and the recorded build commands, see the script) | not rebuilt |
+| `/vendor/lib64/libdisplay_composer_vendor.z.so` | 149008 | `e54397874d25` | the tree's `device/soc/qualcomm/sdm845/hardware/display/src/display_device` with `platform/` patches 0001, 0003, 0004, 0005, 0007 and 0008 | `platform/build_composer.py` (needs `OH_ROOT` and the recorded build commands, see the script) | identical |
 
 Notes on this table:
 
@@ -66,21 +70,28 @@ Notes on this table:
   stripped. Building that variant gives the image's file bit for bit. `build.sh` as
   committed gives the later variant (23096 bytes, with `linebuf.c`, stripped), identical to
   the last build of the port's working directory; that build was never put into an image.
-- **"Not rebuilt"**: these five need the finished OpenHarmony build, which this check did
-  not have. The four `build_*.py` scripts were only changed to take the tree from `OH_ROOT`
-  (and, for the composer, the directory of recorded commands as an argument) instead of
-  fixed paths; `platform/build_composer.py` was run against a stand-in toolchain to check
-  the commands it issues. For the composer, the session that made it reports that a build
-  of the unmodified sources with the same recorded commands reproduced the library then in
-  the image (`6ffdd9b0…e4b172`) bit for bit; that hash is the library in the preceding
-  vendor image. The patch `0007` applies with zero fuzz to the sources that image was built
-  from, and `platform/keep_powered.py` regenerates it byte for byte from them.
+- **"Not rebuilt"**: the two audio adapters, the sensor library and the vibrator library
+  need the finished OpenHarmony build, which the check on macOS did not have. Their three
+  build scripts were only changed to take the tree from `OH_ROOT` instead of a fixed path,
+  and were not run again after that change.
+- **The composer**: `platform/build_composer.py` as committed was run on the build machine
+  on 2026-11-29, with the tree, the recorded commands and sources that carry patches 0001,
+  0003, 0004, 0005, 0007 and 0008. It gives the library on the phone (SHA-256
+  `e54397874d257abb210a213c69ce1ca897d847e91035f3b90bcd6228e2f4b04c`, 149008 bytes). With
+  the sources as they were before `0008`, the same recipe gave the library of the
+  preceding vendor image (`2a5da570…407c9d`, 147752 bytes), and with the sources before
+  `0007` the library of the one before that (`6ffdd9b0…e4b172`), bit for bit. The patch
+  `0007` applies with zero fuzz to its sources, and `platform/keep_powered.py` regenerates
+  it byte for byte from them; `0008` applies on top with zero fuzz and gives the sources
+  that were built. The recorded commands are not in the repository
+  ([`FLASHING.md`](FLASHING.md), section 4.6).
 - The sources of the four Qualcomm daemons are not copied here: they are read from the
   OpenHarmony tree at build time, and only the N30's own files and the one patch are in
   `bridge/qcom-daemons/`.
 
 Check of the whole layer: `vendor/stage/` was filled from the rebuilt binaries (and, for
-the five not rebuilt, the port's own builds), `vendor/build_vendor.py` was run on the base
+the five that need the OpenHarmony build, the port's own builds), `vendor/build_vendor.py`
+was run on the base
 vendor image of the port, the GPU files of section 2 were added, and the result was
 compared with the image on the phone file by file: 360 entries on both sides; content
 differs in two files (`bin/pd-mapper` as above, and one comment line in
@@ -125,12 +136,11 @@ from its build, and those recipes are not in the repository.
 | `/system/lib64/libpowermgrservice.z.so` and one line in `/system/etc/param/powermgr.para` (`const.power.boot_display_grace_ms = 120000`) | power manager rebuilt with `platform/0006-boot-display-grace.patch` | not tested without it |
 | `/system/lib64/dri/` with three links to `../libgallium_dri.so` | left from the software-rendering Mesa install | not tested without it |
 | the software-rendering Mesa build itself (`platform/0002-mesa-n30-software-display.patch`) | in the fallback image pair only; the GPU libraries of section 2 replace all of its files | only for the fallback pair |
-| `init` in the boot image's ramdisk (75696 bytes) | a diagnostic build of the first stage; `platform/larry-init.c` as committed builds the plain one (26216 bytes) that the first native boot used | see [`FLASHING.md`](FLASHING.md) |
+| `init` in the boot image's ramdisk (75696 bytes) | a build of the first stage that also reports the boot over USB; its source is not here. `platform/larry-init.c` builds the plain one (26216 bytes), which was in the boot image of the first install, and nothing was seen of that boot | not tested without it: see [`FLASHING.md`](FLASHING.md), section 4.2 |
 | the kernel `Image` in the boot image | the phone's kernel source with `kernel/0001` and `kernel/0002` | yes; built by hand |
 
 How far the scripts here get without them was measured on 2026-11-29. Starting from the
-two images that the committed `platform/build-vendor.py` and `platform/adapt-system.sh`
-give, and using only scripts of this repository
+system and vendor image of the first install, and using only scripts of this repository
 (`vendor/build_vendor.py`, `gpu/add-vendor-dir.sh`, `devmode/make_delta.py`,
 `common/tools/patch_image.py`):
 
@@ -142,6 +152,15 @@ give, and using only scripts of this repository
   `dri/` directory is missing, and `libEGL_mesa.so` has mode 644 instead of 755.
 
 A phone with exactly these differences has not been booted.
+
+About the two starting images. The system image of the first install is what
+`platform/adapt-system.sh` gives: the script as committed, run again on 2026-11-29 on a
+copy of the build's system image, produced the same image file by file. The vendor image
+of the first install was made by an earlier version of `platform/build-vendor.py`: it has
+two driver hosts where the script now keeps six, and no backlight lines in
+`init.larry.cfg`. The bridge layer and the GPU stage replace both of those files, so this
+does not change the result above. The script as committed was not run in this check (it
+needs the package directory of the OpenHarmony build).
 
 ## 4. Test tools (sent to `/data/local/tmp` by `tools/push_test_tools.sh`, not in any image)
 
