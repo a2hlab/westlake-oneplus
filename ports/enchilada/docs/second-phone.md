@@ -2,7 +2,7 @@
 
 How a second OnePlus 6 was brought to the same state as the first (2026-11-20): OH 7.0 installed over 6.1, its own
 hdc serial, `/data` on the whole of its storage, enterprise Wi-Fi. Westlake on it, and a corpus round shared by both
-phones, are in `westlake/README.md` on `main` ("Two phones").
+phones, are in `common/westlake/README.md` on `main` ("Two phones").
 
 ## Every phone on these images has the same hdc serial
 

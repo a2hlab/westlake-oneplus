@@ -22,7 +22,7 @@ This branch builds **OpenHarmony 7.0.0.38** (tag `OpenHarmony-v7.0-Release`) for
 **SceneBoard**, the window manager OpenHarmony and HarmonyOS phones use (the 6.1 branch runs OH's classic window
 manager). Verified on 2026-11-18: built on a 64-thread server; the images (slot B, same install and boot steps as
 6.1) boot in about 25 s to SceneBoard's lock screen; a swipe unlocks it to the home and app screens. Westlake runs
-Android apps on it as OH applications (its managed launch): see `westlake/README.md` on the `main` branch.
+Android apps on it as OH applications (its managed launch): see `common/westlake/README.md` on the `main` branch.
 Unlock a minute or so after boot: an unlock while the system is still starting can block SceneBoard for 6 s
 (`THREAD_BLOCK_6S`), and OH then restarts it.
 
@@ -293,7 +293,7 @@ docs/hang-2026-11-19.md         the hangs under memory pressure: how the cause (
 ```
 
 Until 2026-11-29 all of this sat at the top of the repository (`scripts/`, `patches/`, `manifests/`, `docs/`,
-`camera/`); the `main` branch still has that layout. A checkout that has a `scripts/local.sh` from before the move:
+`camera/`); the `main` branch moved its files the same way on 2026-11-30. A checkout that has a `scripts/local.sh` from before the move:
 move it to `ports/enchilada/scripts/local.sh` (the scripts stop and say so until it is moved).
 
 ## Credits and licenses
