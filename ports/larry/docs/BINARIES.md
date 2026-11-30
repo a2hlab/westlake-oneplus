@@ -185,9 +185,9 @@ needs the package directory of the OpenHarmony build).
 | `larry-bttool`, `runas`, stub `libhilog.so` | `bt/src/` | `bt/build.sh` |
 | `gnss-probe`, `location-client` | `gnss/gnss-probe.cpp`, `gnss/location-client.c` | `gnss/build.sh` |
 | `ohplay` | `audio/test/ohplay.c` | `build-ndk.sh` |
-| `fbdump`, `kgsl_probe` | `tools/fbdump.c`, `tools/kgsl_probe.c` | `build-ndk.sh` |
-| `fbstat`, `jpgstat` | `tools/fbstat.c`, `tools/jpgstat.c` | `build-ndk.sh` (`jpgstat` only with `JPEG_INCLUDE` and `JPEG_LIB` set: the headers of the tree's libjpeg-turbo and a copy of the phone's `libturbojpeg.z.so`) |
-| `fbglyph` | `tools/fbglyph.c` | `build-ndk.sh` |
+| `fbdump`, `kgsl_probe` | `common/tools/fbdump.c`, `tools/kgsl_probe.c` | `build-ndk.sh` (the tools under `common/tools` through `common/tools/build.sh`, into `common/tools/out/`) |
+| `fbstat`, `jpgstat` | `common/tools/fbstat.c`, `common/tools/jpgstat.c` | `build-ndk.sh` (`jpgstat` only with `JPEG_INCLUDE` and `JPEG_LIB` set: the headers of the tree's libjpeg-turbo and a copy of the phone's `libturbojpeg.z.so`) |
+| `fbglyph` | `common/tools/fbglyph.c` | `build-ndk.sh` |
 | `venc-probe`, `avcenc-test`, `oh-venc-test`, `mp4stat` | `venc/venc-probe.c`, `avcenc-test.c`, `oh-venc-test.c`, `mp4stat.c`, the first two with `venc/larry_venc.c` | `venc/build.sh` (section 8) |
 | `faccprobe` | `system/c_utils/faccprobe.c` | `build-ndk.sh` |
 | `rmtest` | `system/c_utils/rmtest.cpp` | `system/c_utils/build_utils.py` (needs `OH_ROOT`; section 8) |
@@ -225,7 +225,7 @@ from there:
 
 The script finds the four `super` partitions by name, through `/vendor/bin/larry-lp`
 (until `vendor-bridge8` it held their byte ranges as numbers, those of the phone the port
-was made on). `tools/lp_extents.py` prints the same table on the host from a copy of the
+was made on). `common/tools/lp_extents.py` prints the same table on the host from a copy of the
 start of `super` (see [`FLASHING.md`](FLASHING.md)).
 
 `ohcompat_a` is the one place where files of the stock system are copied: the compat image

@@ -171,7 +171,7 @@ the phone and lower: left of the lens and below it, for somebody who looks at th
 An upright picture therefore has the glow at its left edge, below the middle.
 
 What the panel showed was read as a brightness map of 12 rows by 8 columns over the upper
-1200 rows of the viewfinder ([`../tools/fbstat.c`](../tools/fbstat.c)). The viewfinder is
+1200 rows of the viewfinder ([`fbstat.c`](../../../common/tools/fbstat.c)). The viewfinder is
 1920 rows high in video mode and 1440 in photo mode, so its middle is at row 960 or 720:
 
 | Driver | Mode | Where the glow is | Brightest cell; cells away from the glow |
@@ -182,7 +182,7 @@ What the panel showed was read as a brightness map of 12 rows by 8 columns over 
 
 A photo taken in the last state, with the lamp on, has the brightest cell of its 4 × 4 grid
 in the third row, first column (184 against 16 to 101,
-[`../tools/jpgstat.c`](../tools/jpgstat.c)): the photo and the viewfinder agree.
+[`jpgstat.c`](../../../common/tools/jpgstat.c)): the photo and the viewfinder agree.
 
 The lamp's place is the model's design as it is publicly pictured. It was not measured on
 this phone, and of the three arguments it is the one the test hangs on.
@@ -257,7 +257,7 @@ What is measured and what is not, with the phone lying flat (2026-11-30):
 | | |
 |---|---|
 | direction | the application logs `motionMappingDirection direction is 2`, its number for upright, on the readings that were looked at; the stock package logged 0 in the same position |
-| controls | the zoom bar's "1x" is drawn upright: read as characters from 90 × 90 pixels of the panel's buffer ([`../tools/fbglyph.c`](../tools/fbglyph.c), which reads no more than a control) |
+| controls | the zoom bar's "1x" is drawn upright: read as characters from 90 × 90 pixels of the panel's buffer ([`fbglyph.c`](../../../common/tools/fbglyph.c), which reads no more than a control) |
 | photo | the application asks for rotation 0, the camera service adds 90 (`set rotation sensor orientation 90`), the driver gets 90: a 3000 × 4000 JPEG, and its lamp glow where the viewfinder has it |
 | recording | `getJpegRotation currentDirection: 2`, then `config rotation is:90`, and the file's track header says "show turned 90 degrees clockwise" (`mp4stat`). The recordings made with the stock packages say 180, the one made with the direction corrected and the recording table still stock says 270 |
 | the blurred still | the function runs without error when the mode is switched. Which way the still is drawn was not measured |
@@ -343,7 +343,7 @@ packages. The checks of 2026-11-30 follow it.
 | Through the camera service ([`tools/ohcam_test.cpp`](tools/ohcam_test.cpp)) | 1920 × 1080 RGBA preview, 72 frames in 3.1 s; a photo with rotation 0 is a 3000 × 4000 JPEG of 1.47 MB |
 | Stock Camera application, back camera | preview stream 1440 × 1080, photo stream 4000 × 3000; the shutter saves a JPEG under `/storage/media/100/local/files/Photo/` with thumbnail and metadata; three photos on this boot, 0.55 to 0.81 MB |
 | Stock Camera application, front camera | preview 1440 × 1080, photo 2304 × 1728; two photos saved, 0.56 and 0.62 MB |
-| The preview on the panel ([`../tools/fbstat.c`](../tools/fbstat.c)) | the preview rectangle of the scan-out buffer is not black, has structure, and changes from one reading to the next, for both cameras |
+| The preview on the panel ([`fbstat.c`](../../../common/tools/fbstat.c)) | the preview rectangle of the scan-out buffer is not black, has structure, and changes from one reading to the next, for both cameras |
 | Preview against photo ([`tools/turncheck.py`](tools/turncheck.py)) | the 4 × 4 brightness grid of a saved photo fits the grid of the preview on the panel best in one of the eight orientations, three times out of three (correlation 0.975 to 0.988; the next best orientation 0.51 to 0.89): with the stock packages, a quarter turn off, as in the table at the end of this section |
 | Camera switch, zoom bar, video mode | the other camera opens; the bar shows 1x, 3x, 6x (not tapped: zoom was not tried in the application); video mode configures a preview, a photo and a video stream of 1920 × 1080, and frames reach the preview and the recorder's surface |
 | Screen off, application to the background | the camera is closed (`camera 0 closed` in the driver's log); it opens again when the application is started again |

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Send the test tools that check_drivers.sh and the per-area checks use to the phone
-# (/data/local/tmp/<area>/).  They are built by ../build-ndk.sh, ../venc/build.sh and, for
+# (/data/local/tmp/<area>/).  They are built by ../build-ndk.sh (which also builds the shared
+# ones in ../../../common/tools), ../venc/build.sh and, for
 # larry-btohtest, ../bt/ohtest/build_ohtest.py; rmtest comes from the machine with the
 # OpenHarmony build (../system/c_utils/build_utils.py writes it to work/ there).  What has
 # not been built is reported and skipped.
@@ -18,10 +19,10 @@ send sensors/out/sensor-client       sensors 755
 send misc/out/as-token               misc    755
 send misc/out/vibtest                misc    755
 send misc/out/tap                    misc    755
-send tools/out/fbpaint               tools   755
-send tools/out/fbstat                tools   755
-send tools/out/jpgstat               tools   755
-send tools/out/fbglyph               tools   755
+send ../../common/tools/out/fbpaint  tools   755
+send ../../common/tools/out/fbstat   tools   755
+send ../../common/tools/out/jpgstat  tools   755
+send ../../common/tools/out/fbglyph  tools   755
 send venc/out/venc-probe             venc    755
 send venc/out/avcenc-test            venc    755
 send venc/out/oh-venc-test           venc    755

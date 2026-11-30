@@ -1,11 +1,17 @@
-"""raw scanout dump -> PNG (no third-party modules).
-usage: raw2png.py in.raw out.png [width height pitch] [--bgra|--rgba] [--scale N]"""
+"""Raw scan-out dump (made by fbdump, beside this file) -> PNG, with no third-party modules.
+usage: fb2png.py in.raw out.png WIDTH HEIGHT PITCH [--bgra|--rgba] [--scale N]
+       WIDTH HEIGHT PITCH: the first three numbers of the "DUMP" line fbdump prints on stderr
+       (the N30's panel: 1080 2400 4352).  --scale N keeps every Nth pixel (default 2)."""
 import struct, sys, zlib
-args = [a for a in sys.argv[1:] if not a.startswith('--')]
+argv, scale = sys.argv[1:], 2
+if '--scale' in argv[:-1]:
+    i = argv.index('--scale'); scale = int(argv[i + 1]); del argv[i:i + 2]
+args = [a for a in argv if not a.startswith('--')]
+if len(args) != 5:
+    raise SystemExit(__doc__)
 src, dst = args[0], args[1]
-w, h, pitch = (int(args[2]), int(args[3]), int(args[4])) if len(args) >= 5 else (1080, 2400, 4352)
+w, h, pitch = int(args[2]), int(args[3]), int(args[4])
 order = 'rgba' if '--rgba' in sys.argv else 'bgra'
-scale = int(sys.argv[sys.argv.index('--scale') + 1]) if '--scale' in sys.argv else 2
 raw = open(src, 'rb').read()
 ow, oh = w // scale, h // scale
 rows = bytearray()

@@ -12,7 +12,8 @@ A photo that is right for the way the phone is held fits "turned 0" when the pho
 upright, and "turned 180" when it stands on its head (the screen's content does not turn
 with the phone); the front camera's preview is mirrored.
 
-On the phone, in /data/local/tmp/tools: fbstat and jpgstat (../../tools).  The phone must
+On the phone, in /data/local/tmp/tools: fbstat and jpgstat (common/tools at the top of the
+repository; tools/push_test_tools.sh sends them).  The phone must
 be still and look at something with structure.
 
 usage: SERIAL=<serial> turncheck.py      (HDC: path of hdc, default "hdc")

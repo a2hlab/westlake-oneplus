@@ -4,14 +4,15 @@
   lp_extents.py SUPER_HEAD [SLOT]
 
 SUPER_HEAD is `super` itself or a copy of its beginning (the first MiB is enough), for
-example from the capture made by capture-recovery.py:
+example from a gzipped copy of the partition:
     gzip -dc super.img.gz | head -c 1048576 > super-head.bin
 SLOT is the metadata slot (0 = boot slot A, the default; 1 = boot slot B).
 
-Why this exists: vendor/stage/bin/larry-mounts.sh maps the phone's Android partitions by
-byte offset and size inside super, and the numbers in it are those of the first phone the
-port was made on.  They depend on the Android build that is installed.  Compare them with
-this listing before building a vendor image for another phone.
+Why this exists: a port that maps partitions by byte offset and size inside super has to
+know those numbers, and they depend on the Android build that is installed on the phone.
+The N30 port does that (ports/larry/vendor/stage/bin/larry-mounts.sh carries the numbers of
+the first phone it was made on): compare them with this listing before building a vendor
+image for another phone.
 
 Both checksums of the metadata are verified; nothing is written.
 """
