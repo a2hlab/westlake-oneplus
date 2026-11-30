@@ -10,6 +10,7 @@ state on 2026-11-29.
 | [`docs/FLASHING.md`](docs/FLASHING.md) | the whole procedure, from an unlocked phone on LineageOS to the images below, with the ways back. It is the record of one phone written as a procedure: nobody has repeated it from start to end |
 | [`docs/BINARIES.md`](docs/BINARIES.md) | every binary the port puts on the phone: its source, the script that builds it, what was rebuilt and compared |
 | [`docs/notes/gpu.md`](docs/notes/gpu.md) | working notes of the GPU part: decisions, the 27 Mesa patches, defects found, tests |
+| [`camera/README.md`](camera/README.md) | the cameras: how the phone's own camera library is run for OpenHarmony, the build, the checks, what is missing |
 | [`docs/codex-bringup-record.md`](docs/codex-bringup-record.md) | the record of the first bring-up session, which this page replaced |
 
 The system image is the OnePlus 6 build ([`ports/enchilada`](../enchilada/README.md),
@@ -44,6 +45,8 @@ The last column says who checked:
 | GNSS | the engine starts and stops | through OpenHarmony's location service the modem accepted start and stop. No position indoors in 15 s; not tried under open sky | host |
 | Clock | time survives a reboot | restored at 5 s of uptime from the RTC counter and a stored offset; phone and host agreed to the second | host |
 | Battery | level, charging state, health, plug type, voltage, temperature | read by OpenHarmony's battery service from the kernel. Remaining energy, charge type and average current carry nothing usable | host |
+| Cameras | preview and photos, back and front camera, in the stock Camera application | the application's preview stream (1440 × 1080) and photo stream (4000 × 3000 back, 2304 × 1728 front) are configured and the shutter saves JPEGs to the media library: five photos on the boot of the image that is on the phone now. The preview rectangle of the scan-out buffer is not black and changes; a photo's coarse brightness grid fits the preview's in one orientation. Numbers only: no picture was taken off the phone or looked at, and nobody looked at the screen. Photos of this application come out a quarter turn off, and video recording does not work: see the next table and [`camera/README.md`](camera/README.md) | host |
+| User storage, media library | the user's storage is mounted and the account counts as unlocked | `acm dump -i 100` says `Verified: true` after a boot, `/storage/media/100/local` is mounted, the media library process stays up and takes the Camera application's photos. Before the parameter of known issues, table 2, none of this held, and the Camera application froze waiting for the media library. Gallery and the file picker were not tried | host |
 
 The owner's observations of 2026-11-29 (the picture, Wi-Fi, the camera) were all reported
 during one boot, the one from 11:31 to 12:18. It ran the vendor image from before the fix
@@ -51,13 +54,15 @@ of known issue 1 (`vendor-bridge4-gpu.img`), and the host had set a one-hour scr
 timeout, so the panel was not powered down while the owner looked. With the vendor image
 that is on the phone now, the picture on the glass after a wake is measured by the host
 (known issue 1). The owner then woke the phone with the power key, at 14:12 that day,
-and reported "finger swipe worked. camera is nt working".
+and reported "finger swipe worked. camera is nt working". The cameras were brought up after
+that report; the owner has not tried them since.
 
 ### Does not work, or is open
 
 | Part | State |
 |---|---|
-| Camera | does not work. The owner tried it twice on 2026-11-29 (relayed with the Wi-Fi result, and again at 14:12 on the image that is on the phone now: "camera is nt working"). Nothing of the camera is brought up: the kernel's camera driver is a vendor module (`camera.ko`) that the port does not load, so the kernel has no camera device at all (the only video devices are the display rotator and the two codec nodes); nothing of the phone's Android camera stack is started; and the vendor image starts no camera driver host, so OpenHarmony's camera service finds no camera driver service (its log: `Failed to get ICameraHost`) and lists no camera. The phone holds ten freeze logs of the camera application from earlier that day. No file of this directory outside `docs/` is for the camera; `platform/peripherals/` holds a parallel session's candidates, which were not boot-tested |
+| Video recording | the recording has sound and no picture. The camera delivers the video frames, but this OpenHarmony build has no H.264 encoder that works on the phone: its codec list names Rockchip hardware encoders, and the software fallback needs a library the open-source tree does not have ([`camera/README.md`](camera/README.md), known gap 1) |
+| Photo rotation in the stock Camera application | photos are saved a quarter turn off: the application's substitute for the motion service asks for the wrong rotation in every position the phone was measured in. The driver turns a photo as the interface defines, and an application that asks for the standard rotation gets an upright photo ([`camera/README.md`](camera/README.md), known gap 2). Not seen with the phone held upright: nobody held it |
 | Microphones through OpenHarmony | not tested. The microphones were recorded straight from ALSA only; the capture adapter is in the image |
 | Earpiece, headset | no route set up; only the speaker and the two microphones |
 | Bluetooth beyond scanning | classic discovery ran and found no device in any run; pairing, connections and audio were not tried |
@@ -210,12 +215,16 @@ real power-down. The picture check above uses it for its dark state.
 | `larry-touchd` reads three sysfs files ten times a second | the touch driver is resumed by a notification that the display driver sends only when the panel is switched on through its own power property, which OpenHarmony's composer does not use; `larry-touchd` sees the panel come on and sends that notification from user space | a wake-up every 0.1 s, and up to that long before touch follows the screen | the composer should set the panel's power property, or the kernel should send the notification on every panel power-on |
 | The kernel never suspends: the wake lock `larry_no_suspend` is taken at boot and never released | nothing has shown that this kernel resumes under OpenHarmony, and a phone that does not come back needs a hand | idle drain, not measured. Screen off and on here is **not** suspend and resume: no test on this page says anything about resume | suspend and resume have to be brought up with someone at the phone |
 | Developer mode is forced on in the system image ([`devmode/`](devmode)) | this kernel has no `/proc/dsmm/developer`, so OpenHarmony's init never learns the developer-mode state and the hdc daemon exits at once | the hdc daemon gives a root shell over USB, and the port's host got it with no confirmation on the phone. For development only | a developer-mode switch that works on this kernel |
+| The user's storage is made of plain bind mounts: `const.distributed_file_property.enabled=false` in [`product_larry.para`](vendor/stage/etc/param/product_larry.para) | the phone's kernel has no `hmdfs`, and without it starting the user's storage failed at every boot, the account never counted as unlocked and the media library did not run | nothing of OpenHarmony's distributed file system: no files shared between devices | `hmdfs` in the kernel, which means a new boot image |
+| A camera preview for the screen is converted to RGBA by the camera driver ([`camera/vdi/frames.cpp`](camera/vdi/frames.cpp)) | Mesa on this phone imports RGB buffers only, so the render service cannot draw the YUV buffers a camera normally fills | one conversion of every preview frame on the processor; not measured | YUV import in Mesa's zink/Turnip path |
+| The camera daemon gets three stand-in libraries in place of the phone's ([`camera/vendor/bin/larry-camd.sh`](camera/vendor/bin/larry-camd.sh)) | the thermal client library hangs a camera close when Android's thermal daemon is not there; SenseTime's two face libraries were left out at the owner's request | no camera figures reach a thermal daemon (there is none); no face attributes or tracking from SenseTime's code. Qualcomm's face detection stays | a thermal policy of OpenHarmony's that knows about the camera |
 | Images are changed by writing changed blocks from the running phone ([`tools/sync_image.py`](tools/sync_image.py)) | it lets the port go on with nobody at the phone | development tooling, not an update mechanism: it writes under a mounted file system, needs the exact image that is on the phone, and depends on a reboot right after | a real update path does not exist yet |
 
 Two more choices with a cost. The modem's storage service works on copies in RAM, so that
 the partitions with the radio calibration are never written: what the modem stores is gone
 at the next boot. And the sensors need the phone's own Android sensor daemon, which runs in
-a chroot made of the phone's Android partitions.
+a chroot made of the phone's Android partitions; the cameras' daemon runs in the same
+chroot.
 
 ## Images on the phone
 
@@ -223,11 +232,11 @@ a chroot made of the phone's Android partitions.
 |---|---|---|
 | `boot_a` | a boot image of the first session: the kernel with both patches, and a first stage whose source is not in this repository ([`docs/FLASHING.md`](docs/FLASHING.md#42-the-boot-image)) | `59674080fdb9e1beab3477a77dce441259c43ccbe8b371c28aceafb8588d33b1` |
 | `ohroot_a` | `system-gpu.img`: the build's system image, adapted, with developer mode and the GPU libraries | `e8f417d7c6b90525dcd0e17f43f61a89b57ed1d937104e9f76fc55e942fadbbc` |
-| `ohvendor_a` | `vendor-bridge6-plane-detach.img`: the bridge layer, the GPU libraries, the composer with the fix of known issue 1 | `692ff2889669d6f609b95b0485755eb36ad42a83d84122b166428fa476ab904f` |
+| `ohvendor_a` | `vendor-bridge8-camera.img`: the bridge layer, the GPU libraries, the composer with the fix of known issue 1, the cameras | `f245150912c6fd493d4e5c8a9c7c02a1b764428817f6c825293ea8bd1d6d9a77` |
 | `ohdata_a` | OpenHarmony's data | |
 
 `ohroot_a` and `ohvendor_a` were read back from the phone on 2026-11-29 and hash to these
-images. The boot image was flashed on 2026-11-28 and has not been read back since. The
+images (`ohvendor_a` by `sync_image.py`, right after it had written the camera image). The boot image was flashed on 2026-11-28 and has not been read back since. The
 images themselves are kept outside the repository, which holds text only. They are not
 exactly what the scripts here produce:
 [`docs/FLASHING.md`](docs/FLASHING.md#48-how-far-the-scripts-alone-get) lists the
@@ -251,13 +260,14 @@ and `persist` are what the port's drivers run from, read-only
 | [`bridge/qcom-daemons/`](bridge/qcom-daemons) | the N30 parts of the modem helpers (`pd-mapper`, `rmtfs`, `tqftpserv`) and the Wi-Fi firmware helper `larry-wlfw` |
 | [`audio/`](audio), [`bt/`](bt), [`gnss/`](gnss), [`sensors/`](sensors), [`misc/`](misc), [`telephony/`](telephony) | per hardware area: the adapter between OpenHarmony's driver interface and the phone's driver, its build script, probes and tests. `misc/` has the vibrator and the clock; `telephony/` has two probes and nothing else |
 | [`gpu/`](gpu) | the Mesa build script, the 27 patches, the scripts that put the libraries into the images, tests |
-| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, and the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`) |
+| [`camera/`](camera) | the cameras: the daemon that runs the phone's Android camera library, OpenHarmony's driver library for it, the start scripts and configuration for the vendor image, test programs; its own [`README.md`](camera/README.md) |
+| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`), and two tools that give numbers about a picture without taking it off the phone (`fbstat.c`: what the panel is being sent; `jpgstat.c`: a JPEG file) |
 | [`build-ndk.sh`](build-ndk.sh) | builds everything that needs only an OpenHarmony NDK |
 | `platform/peripherals/` | candidates from a parallel session, not boot-tested, not part of this commit |
 
 Two tools that do not depend on the model are in [`common/tools/`](../../common/tools):
-`patch_image.py` (files into a copy of an ext4 image) and `ui.py` (the screen by its
-visible text).
+`patch_image.py` (files and directories into a copy of an ext4 image) and `ui.py` (the
+screen by its visible text).
 
 ## Limits that the port keeps
 
@@ -283,3 +293,8 @@ Spelled out in [`docs/FLASHING.md`](docs/FLASHING.md#9-limits-that-were-kept-and
   sensors, vibrator, GNSS, clock), the GPU, a check of the glass that needs nobody at the
   phone, and with it the cause of the black panel after a screen-off and its fix in the
   composer.
+- 2026-11-29, later: the cameras, after the owner's "camera is nt working". The phone's
+  Android camera library runs in a daemon of its own and OpenHarmony's camera host gets the
+  pictures from it; the user's storage is mounted without `hmdfs`, which the media library
+  had been waiting for; SenseTime's face libraries are left out at the owner's request.
+  Preview and photos work in the stock Camera application, video recording does not.

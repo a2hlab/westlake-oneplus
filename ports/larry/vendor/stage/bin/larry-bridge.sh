@@ -24,9 +24,19 @@
 # daemon runs in a chroot made of the phone's Android partitions (larry-android-root.sh).
 # OpenHarmony then reads the sensors over QMI (lib64/libhdi_sensor_impl.z.so).
 #
+# Cameras: the phone's own camera library runs in the same chroot, inside the camera daemon
+# (larry-camd.sh).  OpenHarmony's camera driver host gets the pictures from it over a
+# socket (lib64/libcamera_host_vdi_impl_1.0.z.so) and waits for it at boot
+# (larry-camera-host.sh).  Only in a vendor image that has the camera files (../camera).
+#
+# Product settings for applications: an application sees next to nothing of /vendor/etc,
+# but it does see /sys_prod, the product layer of OpenHarmony's configuration search --
+# an empty directory of the system image on this phone.  The vendor image's sys_prod
+# directory goes over it (the Camera application looks for etc/camera/CameraProfiles.json).
+#
 # To leave a part out without a new image: touch /data/larry-skip-modem (no modem, no
-# Wi-Fi), /data/larry-skip-wlan (modem, but the wlan driver is not loaded) or
-# /data/larry-skip-sensors.
+# Wi-Fi), /data/larry-skip-wlan (modem, but the wlan driver is not loaded),
+# /data/larry-skip-sensors or /data/larry-skip-camera.
 export PATH=/system/bin:/vendor/bin
 A=/vendor/android
 M=$A/vendor_dlkm/lib/modules
@@ -57,6 +67,10 @@ settled() {   # the phone got through the bridge and stayed up: drop the crash-l
 # phone that does not come back needs a hand on the power key.  (Screen off still works;
 # only the kernel's suspend-to-RAM is held off.)
 echo larry_no_suspend > /sys/power/wake_lock
+
+if [ -d /vendor/sys_prod ]; then
+    mount -o bind /vendor/sys_prod /sys_prod || log "mount on /sys_prod failed: applications get no product settings"
+fi
 
 if [ -e $SKIP ]; then log "skipped on this boot (see larry-mounts)"; no_sound; exit 0; fi
 
@@ -157,12 +171,24 @@ done
 # that an Android daemon, sscrpcd, serves to it.  Without it the DSP lists no sensors at
 # all.  That daemon is closed, so the phone's own copy runs in a chroot made of the
 # phone's Android partitions (larry-android-root.sh).  /vendor/bin/ssc-probe shows the result.
-if [ $sound = yes ] && [ ! -e /data/larry-skip-sensors ]; then
+sensors=no
+[ $sound = yes ] && [ ! -e /data/larry-skip-sensors ] && sensors=yes
+camera=no
+[ -x /vendor/bin/larry-camd.sh ] && [ ! -e /data/larry-skip-camera ] && camera=yes
+if [ $sensors = yes ] || [ $camera = yes ]; then
     if sh /vendor/bin/larry-android-root.sh up > /dev/null 2>> /dev/.larry.log; then
-        service_control start sscrpcd > /dev/null 2>&1
-        log "sensor daemon started"
+        if [ $sensors = yes ]; then
+            service_control start sscrpcd > /dev/null 2>&1
+            log "sensor daemon started"
+        fi
+        # Cameras.  The daemon loads the camera kernel module itself and says in
+        # /data/log/larry/larry-camd.log how it got on.
+        if [ $camera = yes ]; then
+            service_control start larry_camd > /dev/null 2>&1
+            log "camera daemon started"
+        fi
     else
-        log "no Android root for the sensor daemon: no sensors"
+        log "no Android root: no sensors, no cameras"
     fi
 fi
 

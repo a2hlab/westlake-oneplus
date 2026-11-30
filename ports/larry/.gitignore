@@ -19,3 +19,6 @@ __pycache__/
 /gpu/install.log
 /gpu/n30-gpu-vendor.tgz
 /gpu/tests/bin/
+# camera/build.sh and camera/stage.sh: what the builds need (docs/BINARIES.md) and the laid-out trees
+/camera/deps/
+/camera/stage*/
