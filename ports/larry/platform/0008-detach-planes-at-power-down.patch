@@ -1,0 +1,91 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_display.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_display.cpp
+@@ -34,13 +34,12 @@
+ namespace HDI {
+ namespace DISPLAY {
+ using namespace OHOS::HDI::Display::Buffer::V1_0;
+-// The N30's panel (NT36672C, video mode, DSC) shows a picture only in the state the bootloader leaves it in.
+-// After the kernel has powered it down and initialised it again (DPMS off, then on), the DRM state, the
+-// backlight and the scan-out buffer are all correct and the glass stays black until the next reboot.
+-// Until that is understood the panel is never powered down: "display off" switches the backlight off and
+-// leaves the panel scanning out, and larry-touchd keeps touches away from the system while the backlight is 0.
+-// To debug the real power path create PANEL_DPMS_FILE: it is checked on every power request.
+-static const char *PANEL_DPMS_FILE = "/data/local/tmp/larry-panel-dpms";
++// "Display off" powers the N30's panel down (HdiDrmComposition::PowerDown, then the connector's DPMS state).
++// PANEL_KEEP_POWERED_FILE, checked on every power request, selects the earlier behaviour instead: the panel
++// stays powered and scanning out, only the backlight goes to 0, and larry-touchd keeps touches away from the
++// system while the backlight is 0. That was the workaround while the glass stayed black after every power-down
++// (the cause is described at HdiDrmComposition::PowerDown); it costs standby power and is kept for comparison.
++static const char *PANEL_KEEP_POWERED_FILE = "/data/local/tmp/larry-panel-keep-powered";
+ static constexpr uint32_t MAX_BACKLIGHT = 255;
+ static constexpr uint32_t DEFAULT_BACKLIGHT = 102;
+ 
+@@ -153,6 +152,10 @@
+             ret = SetPanelDark(!on);
+         }
+     } else {
++        HdiDrmComposition *drmComp = static_cast<HdiDrmComposition *>(mComposer->GetPostCompostion(0));
++        if (drmComp == nullptr || drmComp->PowerDown() != DISPLAY_SUCCESS) {
++            DISPLAY_LOGE("the planes stay attached over this power-down, the panel may come back black");
++        }
+         ret = mConnector->SetDpmsState(dpms);
+     }
+     if (ret == DISPLAY_SUCCESS) {
+@@ -166,7 +169,7 @@
+ 
+ bool DrmDisplay::KeepPanelPowered() const
+ {
+-    return access(PANEL_DPMS_FILE, F_OK) != 0;
++    return access(PANEL_KEEP_POWERED_FILE, F_OK) == 0;
+ }
+ 
+ // Called with mPowerMutex held.
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
+@@ -127,6 +127,36 @@
+     return DISPLAY_SUCCESS;
+ }
+ 
++// Switches the CRTC off with its planes taken off it, in one commit.
++// The display driver (msm SDE) programs a plane's hardware only when the plane's state changes. That
++// programming is lost when the display controller loses power, and a CRTC that is switched on again with the
++// same planes still attached gets none of it back: the panel is then sent black frames (backlight on, glass
++// black, every software state correct) for as long as the plane stays attached, which was until the next boot.
++// With the planes detached here, as Android's composer does, the next frame attaches them and that programs
++// everything again. A frame that arrives while the CRTC is off is refused by the kernel and changes nothing.
++int32_t HdiDrmComposition::PowerDown()
++{
++    drmModeAtomicReqPtr pset = drmModeAtomicAlloc();
++    DISPLAY_CHK_RETURN((pset == nullptr), DISPLAY_NULL_PTR,
++        DISPLAY_LOGE("drm atomic alloc failed errno %{public}d", errno));
++    AtomicReqPtr atomicReqPtr = AtomicReqPtr(pset);
++    for (const auto &plane : mPlanes) {
++        if (drmModeAtomicAddProperty(pset, plane->GetId(), plane->GetPropFbId(), 0) < 0 ||
++            drmModeAtomicAddProperty(pset, plane->GetId(), plane->GetPropCrtcId(), 0) < 0) {
++            DISPLAY_LOGE("can not add the properties of plane %{public}d errno %{public}d", plane->GetId(), errno);
++            return DISPLAY_FAILURE;
++        }
++    }
++    int ret = drmModeAtomicAddProperty(pset, mCrtc->GetId(), mCrtc->GetActivePropId(), 0);
++    DISPLAY_CHK_RETURN((ret < 0), DISPLAY_FAILURE,
++        DISPLAY_LOGE("can not add the active prop errno %{public}d", errno));
++    ret = drmModeAtomicCommit(mDrmDevice->GetDrmFd(), pset, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
++    DISPLAY_CHK_RETURN((ret != 0), DISPLAY_FAILURE,
++        DISPLAY_LOGE("power-down commit failed %{public}d errno %{public}d", ret, errno));
++    DISPLAY_LOGI("crtc %{public}d off, %{public}zu planes detached", mCrtc->GetId(), mPlanes.size());
++    return DISPLAY_SUCCESS;
++}
++
+ int32_t HdiDrmComposition::Apply(bool modeSet)
+ {
+     uint64_t crtcOutFence = -1;
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.h
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.h
+@@ -52,6 +52,7 @@
+     int32_t Init() override;
+     int32_t SetLayers(std::vector<HdiLayer *> &layers, HdiLayer &clientLayer) override;
+     int32_t Apply(bool modeSet) override;
++    int32_t PowerDown();
+     int32_t UpdateMode(std::unique_ptr<DrmModeBlock> &modeBlock, drmModeAtomicReq &pset);
+ 
+ private:

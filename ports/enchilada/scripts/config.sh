@@ -34,39 +34,11 @@ LIBTINFO5_SHA256=d2597b5aec92a930cf549e1b429ad892595813e72ec7814685ea146a9fb715e
 # ccache: hb puts it in $CCACHE_BASE/.ccache (default $HOME/.ccache, up to 100 GB); keep it with the tree
 : "${CCACHE_BASE:=$WORK_DIR}"
 : "${CCACHE_MAXSIZE:=100G}"
-KERNEL_RELEASE=5.10.194-sdm845
 OH_CLANG_BIN=$OH_ROOT/prebuilts/clang/ohos/linux-x86_64/llvm/bin
-# Boot image layout of the OnePlus 6 bootloader (header v0, Image.gz + appended DTB).
-BOOT_CMDLINE_BASE="console=tty0 fbcon=font:TER16x32 loglevel=4 hardware=fajita default_boot_device=soc@0/1d84000.ufshc ohos.boot.eng_mode=on"
 : "${BOOT_CMDLINE_EXTRA:=}"   # e.g. op6.logdump=1, or "ignore_loglevel" to see every boot message on screen
+# Staged patch topics to apply and build with (patches/staging/<topic>, not yet run on the phone; empty: none).
+: "${STAGING:=}"
 
-# --- phone ---
-: "${ADB:=adb}"
-: "${FASTBOOT:=fastboot}"
-: "${HDC:=hdc}"              # OpenHarmony device connector (from an OH SDK: toolchains/hdc)
-: "${SERIAL:=}"              # adb/fastboot serial of the phone; empty = the only connected device
-: "${HDC_TARGET:=A8HEV4DG4D5DH002083}"   # serial the board's USB config gives the OH gadget
-SYSTEM_B_BYTES=2998927360     # OnePlus 6 system_b (sda14); the OH system image is 2684354560
-VENDOR_B_BYTES=1073741824     # OnePlus 6 vendor_b (sde44)
-
-# Windows tools (adb.exe/fastboot.exe/hdc.exe) called from WSL need Windows paths; \\wsl.localhost paths work,
-# so files never have to be copied to a Windows drive.
-is_win_tool() { case "$1" in *.exe|*.EXE) return 0 ;; esac; return 1; }
-tool_path() {  # tool_path TOOL FILE -> FILE as that tool can open it
-  local f; f=$(readlink -f "$2")
-  if is_win_tool "$1"; then wslpath -w "$f"; else printf '%s\n' "$f"; fi
-}
-if [ -n "${WSL_DISTRO_NAME:-}" ] && { is_win_tool "$ADB" || is_win_tool "$FASTBOOT" || is_win_tool "$HDC"; }; then
-  # Long-lived WSL shells can hold a dead interop socket ("UtilAcceptVsock ... accept4 failed 110": every .exe
-  # call fails). Keep the current one if it answers, otherwise take the first one under /run/WSL that does.
-  interop_ok() { (cd / && WSL_INTEROP=$1 timeout 5 cmd.exe /c exit 0 </dev/null >/dev/null 2>&1); }
-  if [ -z "${WSL_INTEROP:-}" ] || ! interop_ok "$WSL_INTEROP"; then
-    for s in $(ls -t /run/WSL/*_interop 2>/dev/null); do interop_ok "$s" && { export WSL_INTEROP=$s; break; }; done
-  fi
-fi
-adb_()      { "$ADB" ${SERIAL:+-s "$SERIAL"} "$@" </dev/null; }
-fastboot_() { "$FASTBOOT" ${SERIAL:+-s "$SERIAL"} "$@" </dev/null; }
-hdc_()      { "$HDC" -t "$HDC_TARGET" "$@" </dev/null; }
-
-die()  { echo "ERROR: $*" >&2; exit 1; }
-step() { echo; echo "=== $* ==="; }
+# --- phone: this model's own values, then how the host reaches any phone (shared by every model) ---
+. "$REPO_DIR/model.sh"
+. "$COMMON_DIR/lib/phone.sh"

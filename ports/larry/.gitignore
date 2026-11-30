@@ -1,0 +1,26 @@
+# Build outputs. No binary is committed: docs/BINARIES.md says how each one is built.
+out/
+obj/
+__pycache__/
+*.img
+/audio/src/
+/misc/tests/keys/
+/vendor/stage/lib64/
+/vendor/stage/bin/*
+!/vendor/stage/bin/*.sh
+# gpu/build-gpu.sh with TOP left at its default (this directory)
+/gpu/src/
+/gpu/build/
+/gpu/cross/
+/gpu/stage/
+/gpu/home/
+/gpu/ccache/
+/gpu/venv/
+/gpu/install.log
+/gpu/n30-gpu-vendor.tgz
+/gpu/tests/bin/
+# camera/build.sh and camera/stage.sh: what the builds need (docs/BINARIES.md) and the laid-out trees
+/camera/deps/
+/camera/stage*/
+# system/c_utils/build_utils.py with WORK left at its default
+/system/c_utils/work/

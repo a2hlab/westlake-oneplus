@@ -12,6 +12,9 @@ Run the OnePlus 6T (fajita) board config on a OnePlus 6 (enchilada) with the 5.1
   frequency driver (qcom-cpufreq-hw) waited for it forever and the cores stayed at the clocks the bootloader left;
   init.fajita.cfg: the port's two "conservative" governor writes are dropped (they never took effect before),
   the kernel's schedutil stays
+- init.fajita.cfg (OH 7.0 with SceneBoard): stop audio_server in the boot job. This phone has no working sound card,
+  audio_server then never answers, and SceneBoard's calls into it block its main thread past 6 s: OH kills and
+  restarts SceneBoard over and over (THREAD_BLOCK_6S) and the phone stays stuck. Apps get audio errors instead
 - init.fajita.usb.cfg: the dwc3 controller is a600000.dwc3 on 5.10 (a600000.usb is the 6.6 name); hdc needs it
 - logdump.sh + service: optional boot-log channel (only with op6.logdump=1 on the kernel command line)
 
@@ -53,7 +56,7 @@ index 10e290a..2e575d0 100755
  /dev/block/sda3              /misc      none     none  wait,required
 \ No newline at end of file
 diff --git a/fajita/cfg/init.fajita.cfg b/fajita/cfg/init.fajita.cfg
-index a9ef35c..eb572d1 100755
+index a9ef35c..d2b50d7 100755
 --- a/fajita/cfg/init.fajita.cfg
 +++ b/fajita/cfg/init.fajita.cfg
 @@ -5,6 +5,16 @@
@@ -73,7 +76,7 @@ index a9ef35c..eb572d1 100755
                  "export LIBGL_DRIVERS_PATH /vendor/lib64/chipsetsdk",
                  "exec /system/bin/sh /vendor/etc/init.insmod.sh",
                  "write /proc/sys/vm/min_free_kbytes 10240",
-@@ -23,8 +33,7 @@
+@@ -23,13 +33,13 @@
                  "write /proc/sys/kernel/hung_task_timeout_secs 90",
                  "write /sys/kernel/hungtask/enable on",
                  "write /sys/kernel/hungtask/monitorlist whitelist,init,appspawn",
@@ -83,7 +86,13 @@ index a9ef35c..eb572d1 100755
                  "chown system system /sys/kernel/hungtask/userlist"
              ]
          }, {
-@@ -63,5 +72,15 @@
+             "name" : "boot",
+             "cmds" : [
++                "stop audio_server",
+                 "chmod 775 /sys/class/rfkill/rfkill0/state",
+                 "chown blue_host blue_host /sys/class/rfkill/rfkill0/state",
+                 "chmod 777 /sys/touchscreen/tp_power_ctrl",
+@@ -63,5 +73,15 @@
                  "chmod 0777 /sys/class/backlight/ae94000.dsi.0/max_brightness"
              ]
          }

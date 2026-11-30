@@ -1,0 +1,292 @@
+From 78dc81f3d26c716f5f03a04bd427352c692ac2bd Mon Sep 17 00:00:00 2001
+From: n30-gpu <n30-gpu@localhost>
+Date: Sun, 29 Nov 2026 08:56:45 +0000
+Subject: [PATCH 02/27] n30: GLES on the Adreno 619 through zink on turnip
+ (KGSL)
+
+The OnePlus Nord N30 (larry) runs the downstream KGSL GPU driver, so there
+is no DRM render node for the GPU and no Vulkan loader that can be pointed
+at a private driver.
+
+egl/ohos: when zink is selected, create a kopper screen without a DRM fd
+(pipe_loader_vk_probe_dri) and give it the image loader, so window buffers
+keep coming from the OHOS buffer queue as dma-bufs and are imported with
+DRM_FORMAT_MOD_INVALID. A kopper loader extension with a NULL
+SetSurfaceCreateInfo keeps drawables off Vulkan swapchains. The software
+path (kms_swrast on the display node) is unchanged and remains the fallback.
+
+zink: new build option zink-vk-driver / env var ZINK_VK_DRIVER naming a
+Vulkan driver library that zink opens directly through its ICD entry points
+(vk_icdGetInstanceProcAddr), falling back to the Vulkan loader.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ meson_options.txt                      | 10 +++
+ src/egl/drivers/dri2/platform_ohos.c   | 60 +++++++++++++++-
+ src/gallium/drivers/zink/meson.build   |  7 ++
+ src/gallium/drivers/zink/zink_screen.c | 96 ++++++++++++++++++++++----
+ 4 files changed, 158 insertions(+), 15 deletions(-)
+
+diff --git a/meson_options.txt b/meson_options.txt
+index 23a1476..3cdec1a 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -58,6 +58,16 @@ option(
+   description : 'Location to install dri drivers. Default: $libdir/dri.'
+ )
+ 
++option(
++  'zink-vk-driver',
++  type : 'string',
++  value : '',
++  description : 'Vulkan driver library (for example libvulkan_freedreno.so) ' +
++                'that zink opens directly instead of using a Vulkan loader. ' +
++                'The ZINK_VK_DRIVER environment variable overrides it. ' +
++                'Default: none, use the Vulkan loader.'
++)
++
+ option(
+   'unversion-libgallium',
+   type : 'boolean',
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index 3f39e0b..ab55915 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -996,6 +996,26 @@ static const __DRIextension *ohos_swrast_image_loader_extensions[] = {
+    NULL,
+ };
+ 
++/* Zink creates a "kopper" screen, which wants this extension from its loader.
++ * No surface create info: window surfaces are not Vulkan swapchains here, they
++ * get their buffers from the native window through the image loader, exactly
++ * as with every other driver on this platform.
++ */
++static const __DRIkopperLoaderExtension ohos_kopper_loader_extension = {
++   .base = {__DRI_KOPPER_LOADER, 1},
++
++   .SetSurfaceCreateInfo = NULL,
++};
++
++static const __DRIextension *ohos_zink_image_loader_extensions[] = {
++   &ohos_image_loader_extension.base,
++   &image_lookup_extension.base,
++   &use_invalidate.base,
++   &ohos_mutable_render_buffer_extension.base,
++   &ohos_kopper_loader_extension.base,
++   NULL,
++};
++
+ static bool
+ ohos_is_n30_scanout_fd(int fd)
+ {
+@@ -1096,6 +1116,37 @@ ohos_probe_device(_EGLDisplay *disp, bool swrast)
+    return EGL_TRUE;
+ }
+ 
++/* Zink renders through a Vulkan driver, and the Vulkan driver finds the GPU
++ * by itself: no DRM node is opened here. That is what makes a GPU usable whose
++ * kernel driver is not a DRM driver at all (Adreno behind Qualcomm's KGSL,
++ * /dev/kgsl-3d0), next to a display-only DRM device: the two only ever meet
++ * through the dma-bufs of the window buffers.
++ */
++static EGLBoolean
++ohos_probe_zink(_EGLDisplay *disp)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++
++   /* Without kopper the screen would be created from a DRM fd. */
++   if (!dri2_dpy->kopper)
++      return EGL_FALSE;
++
++   dri2_dpy->driver_name = strdup("zink");
++   if (!dri2_dpy->driver_name)
++      return EGL_FALSE;
++
++   dri2_dpy->fd_render_gpu = -1;
++   dri2_dpy->loader_extensions = ohos_zink_image_loader_extensions;
++
++   if (!dri2_load_driver(disp) || !dri2_create_screen(disp)) {
++      _eglLog(_EGL_WARNING, "DRI2: failed to create a zink screen");
++      ohos_unload_driver(disp);
++      return EGL_FALSE;
++   }
++
++   return EGL_TRUE;
++}
++
+ static EGLBoolean
+ ohos_open_device(_EGLDisplay *disp, bool swrast)
+ {
+@@ -1216,7 +1267,10 @@ dri2_initialize_ohos(_EGLDisplay *disp)
+ 
+    bool force_pure_swrast = debug_get_bool_option("MESA_OHOS_NO_KMS_SWRAST", false);
+ 
+-   if (!force_pure_swrast)
++   if (!force_pure_swrast && disp->Options.Zink && !disp->Options.ForceSoftware)
++      device_opened = ohos_probe_zink(disp);
++
++   if (!force_pure_swrast && !device_opened)
+       device_opened = ohos_open_device(disp, disp->Options.ForceSoftware);
+ 
+    if ((!device_opened && disp->Options.ForceSoftware) ||
+@@ -1245,7 +1299,9 @@ dri2_initialize_ohos(_EGLDisplay *disp)
+ 
+    dri2_dpy->fd_display_gpu = dri2_dpy->fd_render_gpu;
+ 
+-   if (!dri2_dpy->pure_swrast && !dri2_setup_device(disp, false)) {
++   /* A screen made without a DRM node (zink) has no DRM EGLDevice either. */
++   if (!dri2_dpy->pure_swrast &&
++       !dri2_setup_device(disp, dri2_dpy->fd_render_gpu < 0)) {
+       err = "DRI2: failed to setup EGLDevice";
+       goto cleanup;
+    }
+diff --git a/src/gallium/drivers/zink/meson.build b/src/gallium/drivers/zink/meson.build
+index edd1092..2078bc4 100644
+--- a/src/gallium/drivers/zink/meson.build
++++ b/src/gallium/drivers/zink/meson.build
+@@ -60,6 +60,13 @@ zink_nir_algebraic_c = custom_target(
+ zink_c_args = []
+ inc_zink_vk = []
+ 
++# A Vulkan driver library that zink opens directly instead of going through a
++# Vulkan loader, see zink_open_vk_driver().
++_zink_vk_driver = get_option('zink-vk-driver')
++if _zink_vk_driver != ''
++  zink_c_args += '-DZINK_VK_DRIVER_LIBNAME="@0@"'.format(_zink_vk_driver)
++endif
++
+ if host_machine.system() == 'darwin'
+ 
+   # MoltenVK options
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index 4325735..9808b72 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -41,6 +41,7 @@
+ #include "util/u_debug.h"
+ #include "util/u_dl.h"
+ #include "util/os_file.h"
++#include "util/os_misc.h"
+ #include "util/u_memory.h"
+ #include "util/u_screen.h"
+ #include "util/u_string.h"
+@@ -3301,6 +3302,62 @@ zink_cl_cts_version(struct pipe_screen *pscreen)
+    return "v2024-08-08-00";
+ }
+ 
++/* Open a Vulkan driver (ICD) library directly, without a Vulkan loader.
++ *
++ * The library is named by the ZINK_VK_DRIVER environment variable, or by the
++ * zink-vk-driver build option. This is for systems where GL is to run on one
++ * known Vulkan driver and the system loader cannot be used for it: on
++ * OpenHarmony the loader only finds drivers through manifests in system
++ * directories and reads its overrides from system parameters, not from the
++ * environment, so a driver library next to the GL libraries is not reachable
++ * through it.
++ *
++ * A driver exports vk_icdGetInstanceProcAddr instead of vkGetInstanceProcAddr;
++ * vkGetDeviceProcAddr is then fetched from the instance once it exists.
++ */
++static bool
++zink_open_vk_driver(struct zink_screen *screen)
++{
++   const char *name = os_get_option("ZINK_VK_DRIVER");
++#ifdef ZINK_VK_DRIVER_LIBNAME
++   if (!name)
++      name = ZINK_VK_DRIVER_LIBNAME;
++#endif
++   if (!name || !name[0])
++      return false;
++
++   struct util_dl_library *lib = util_dl_open(name);
++   if (!lib) {
++      mesa_logw("ZINK: cannot open Vulkan driver %s, trying the Vulkan loader", name);
++      return false;
++   }
++
++   PFN_vkGetInstanceProcAddr gipa =
++      (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(lib, "vk_icdGetInstanceProcAddr");
++   if (!gipa) {
++      mesa_logw("ZINK: %s is not a Vulkan driver, trying the Vulkan loader", name);
++      util_dl_close(lib);
++      return false;
++   }
++
++   /* Tell the driver which loader-driver interface it is used with, as a
++    * loader would. Version 5 is the first with Vulkan 1.1+ instances.
++    */
++   VkResult (VKAPI_PTR *negotiate)(uint32_t *) =
++      (VkResult (VKAPI_PTR *)(uint32_t *))util_dl_get_proc_address(lib, "vk_icdNegotiateLoaderICDInterfaceVersion");
++   uint32_t interface_version = 5;
++   if (negotiate && negotiate(&interface_version) != VK_SUCCESS) {
++      mesa_logw("ZINK: %s refused the driver interface, trying the Vulkan loader", name);
++      util_dl_close(lib);
++      return false;
++   }
++
++   screen->loader_lib = lib;
++   screen->vk_GetInstanceProcAddr = gipa;
++   screen->vk_GetDeviceProcAddr = NULL;
++   return true;
++}
++
+ static struct zink_screen *
+ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev_major, int64_t dev_minor, uint64_t adapter_luid)
+ {
+@@ -3334,20 +3391,22 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+ 
+    u_trace_state_init();
+ 
+-   screen->loader_lib = util_dl_open(VK_LIBNAME);
+-   if (!screen->loader_lib) {
+-      if (!screen->driver_name_is_inferred)
+-         mesa_loge("ZINK: failed to load "VK_LIBNAME);
+-      goto fail;
+-   }
++   if (!zink_open_vk_driver(screen)) {
++      screen->loader_lib = util_dl_open(VK_LIBNAME);
++      if (!screen->loader_lib) {
++         if (!screen->driver_name_is_inferred)
++            mesa_loge("ZINK: failed to load "VK_LIBNAME);
++         goto fail;
++      }
+ 
+-   screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetInstanceProcAddr");
+-   screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetDeviceProcAddr");
+-   if (!screen->vk_GetInstanceProcAddr ||
+-       !screen->vk_GetDeviceProcAddr) {
+-      if (!screen->driver_name_is_inferred)
+-         mesa_loge("ZINK: failed to get proc address");
+-      goto fail;
++      screen->vk_GetInstanceProcAddr = (PFN_vkGetInstanceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetInstanceProcAddr");
++      screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)util_dl_get_proc_address(screen->loader_lib, "vkGetDeviceProcAddr");
++      if (!screen->vk_GetInstanceProcAddr ||
++          !screen->vk_GetDeviceProcAddr) {
++         if (!screen->driver_name_is_inferred)
++            mesa_loge("ZINK: failed to get proc address");
++         goto fail;
++      }
+    }
+ 
+    if (config) {
+@@ -3372,6 +3431,17 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+    screen->instance_info = &instance_info;
+    simple_mtx_unlock(&instance_lock);
+ 
++   if (!screen->vk_GetDeviceProcAddr) {
++      /* driver opened without a loader: see zink_open_vk_driver() */
++      screen->vk_GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)
++         screen->vk_GetInstanceProcAddr(screen->instance, "vkGetDeviceProcAddr");
++      if (!screen->vk_GetDeviceProcAddr) {
++         if (!screen->driver_name_is_inferred)
++            mesa_loge("ZINK: failed to get proc address");
++         goto fail;
++      }
++   }
++
+    if (zink_debug & ZINK_DEBUG_VALIDATION) {
+       if (!screen->instance_info->have_layer_KHRONOS_validation &&
+           !screen->instance_info->have_layer_LUNARG_standard_validation) {
+-- 
+2.53.0
+

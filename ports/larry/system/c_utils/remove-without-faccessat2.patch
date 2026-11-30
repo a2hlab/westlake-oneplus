@@ -1,0 +1,80 @@
+--- a/commonlibrary/c_utils/base/src/directory_ex.cpp
++++ b/commonlibrary/c_utils/base/src/directory_ex.cpp
+@@ -25,6 +25,7 @@
+ #include "securec.h"
+ #include "unistd.h"
+ #include "utils_log.h"
++#include <sys/stat.h>
+ using namespace std;
+ 
+ namespace OHOS {
+@@ -305,6 +306,18 @@
+     char name[256]; // the same max char length with d_name in struct dirent
+ };
+ 
++// Whether the name exists, a symbolic link counting as itself: 0, or -1 with errno.
++//
++// This was faccessat(dirFd, name, F_OK, AT_SYMLINK_NOFOLLOW).  That flag needs the faccessat2
++// system call (Linux 5.8).  On an older kernel the C library can only answer EINVAL, which
++// every caller here took for "cannot be removed": no directory that holds a file could be
++// deleted.  Looking the name up without following it says the same on every kernel.
++static int ExistsNoFollow(int dirFd, const char *name)
++{
++    struct stat st;
++    return fstatat(dirFd, name, &st, AT_SYMLINK_NOFOLLOW);
++}
++
+ bool ForceRemoveDirectory(const string& path)
+ {
+     bool ret = true;
+@@ -362,7 +375,7 @@
+                 removeStack.push(node);
+                 traversStack.push(subDir);
+             } else {
+-                if (faccessat(currentFd, name, F_OK, AT_SYMLINK_NOFOLLOW) == 0) {
++                if (ExistsNoFollow(currentFd, name) == 0) {
+                     if (unlinkat(currentFd, name, 0) < 0) {
+                         UTILS_LOGE("Couldn't unlinkat subFile %{public}s: %{public}s", name, strerror(errno));
+                         ret = false;
+@@ -389,13 +402,13 @@
+         }
+     }
+     closedir(dir);
+-    if (faccessat(AT_FDCWD, path.c_str(), F_OK, AT_SYMLINK_NOFOLLOW) == 0) {
++    if (ExistsNoFollow(AT_FDCWD, path.c_str()) == 0) {
+         if (remove(path.c_str()) != 0) {
+             UTILS_LOGE("Failed to remove root dir: %{public}s: %{public}s ", path.c_str(), strerror(errno));
+             return false;
+         }
+     }
+-    return faccessat(AT_FDCWD, path.c_str(), F_OK, AT_SYMLINK_NOFOLLOW) != 0;
++    return ExistsNoFollow(AT_FDCWD, path.c_str()) != 0;
+ }
+ 
+ bool ForceRemoveDirectoryInternal(DIR *dir)
+@@ -441,7 +454,7 @@
+                 continue;
+             }
+         } else {
+-            if (faccessat(rootFd, name, F_OK, AT_SYMLINK_NOFOLLOW) == 0) {
++            if (ExistsNoFollow(rootFd, name) == 0) {
+                 if (unlinkat(rootFd, name, 0) < 0) {
+                     UTILS_LOGE("BMS: Couldn't unlinkat subFile %{public}s: %{public}s", name, strerror(errno));
+                     return false;
+@@ -469,14 +482,14 @@
+         UTILS_LOGE("BMS: Failed to remove some subfile under path: %{public}s", path.c_str());
+     }
+     closedir(dir);
+-    if (faccessat(AT_FDCWD, path.c_str(), F_OK, AT_SYMLINK_NOFOLLOW) == 0) {
++    if (ExistsNoFollow(AT_FDCWD, path.c_str()) == 0) {
+         if (remove(path.c_str()) != 0) {
+             UTILS_LOGE("BMS: Failed to remove root dir: %{public}s: %{public}s ", path.c_str(), strerror(errno));
+             return false;
+         }
+     }
+ 
+-    return faccessat(AT_FDCWD, path.c_str(), F_OK, AT_SYMLINK_NOFOLLOW) != 0;
++    return ExistsNoFollow(AT_FDCWD, path.c_str()) != 0;
+ }
+ 
+ bool RemoveFile(const string& fileName)

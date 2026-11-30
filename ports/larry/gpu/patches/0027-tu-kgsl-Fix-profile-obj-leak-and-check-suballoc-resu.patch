@@ -1,0 +1,82 @@
+From e1aa846026e921941529476986cb2c5b930cf72b Mon Sep 17 00:00:00 2001
+From: Danylo Piliaiev <dpiliaiev@igalia.com>
+Date: Sun, 29 Nov 2026 09:45:34 +0000
+Subject: [PATCH 27/27] tu/kgsl: Fix profile obj leak and check suballoc result
+
+Generated-by: LLM
+Signed-off-by: Danylo Piliaiev <dpiliaiev@igalia.com>
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44838>
+
+(cherry picked from commit dc671cbf0f76194c72b621205b6cc84e1c914fad)
+
+[n30: applied by hand (port_objleak.py): upstream made the change inside the
+ block that the sparse binding support added around this code, which 25.0.7
+ does not have. Without it every queue submit leaks the block that
+ vk_alloc() returns for the object list - zero bytes long unless u_trace is
+ on. Found on the phone with tests/leaktrace.c: 2000 submits left 2000 blocks
+ behind, and the process grew by about 1 kB per window frame.]
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 29 +++++++++++++----------------
+ 1 file changed, 13 insertions(+), 16 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index d6c3a55..97e8a50 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1277,26 +1277,23 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+ 
+    if (u_trace_submission_data) {
+       mtx_lock(&queue->device->kgsl_profiling_mutex);
+-      tu_suballoc_bo_alloc(&u_trace_submission_data->kgsl_timestamp_bo,
+-                           &queue->device->kgsl_profiling_suballoc,
+-                           sizeof(struct kgsl_cmdbatch_profiling_buffer), 4);
++      result =
++         tu_suballoc_bo_alloc(&u_trace_submission_data->kgsl_timestamp_bo, &queue->device->kgsl_profiling_suballoc,
++                              sizeof(struct kgsl_cmdbatch_profiling_buffer), 4);
+       mtx_unlock(&queue->device->kgsl_profiling_mutex);
++      if (result != VK_SUCCESS) {
++         kgsl_syncobj_destroy(&wait_sync);
++         return result;
++      }
+    }
+ 
+-   uint32_t obj_count = 0;
+-   if (u_trace_submission_data)
+-      obj_count++;
+-
+-   struct kgsl_command_object *objs = (struct kgsl_command_object *)
+-      vk_alloc(&queue->device->vk.alloc, sizeof(*objs) * obj_count,
+-               alignof(*objs), VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
++   struct kgsl_command_object profile_obj = { 0 };
+ 
+    struct kgsl_cmdbatch_profiling_buffer *profiling_buffer = NULL;
+-   uint32_t obj_idx = 0;
+    if (u_trace_submission_data) {
+       struct tu_suballoc_bo *bo = &u_trace_submission_data->kgsl_timestamp_bo;
+ 
+-      objs[obj_idx++] = (struct kgsl_command_object) {
++      profile_obj = (struct kgsl_command_object) {
+          .offset = bo->iova - bo->bo->iova,
+          .gpuaddr = bo->bo->iova,
+          .size = sizeof(struct kgsl_cmdbatch_profiling_buffer),
+@@ -1351,11 +1348,11 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+       .context_id = queue->msm_queue_id,
+    };
+ 
+-   if (obj_idx) {
++   if (profiling_buffer) {
+       req.flags |= KGSL_CMDBATCH_PROFILING;
+-      req.objlist = (uintptr_t) objs;
+-      req.objsize = sizeof(struct kgsl_command_object);
+-      req.numobjs = obj_idx;
++      req.objlist = (uintptr_t) &profile_obj;
++      req.objsize = sizeof(profile_obj);
++      req.numobjs = 1;
+    }
+ 
+    int ret = safe_ioctl(queue->device->physical_device->local_fd,
+-- 
+2.53.0
+

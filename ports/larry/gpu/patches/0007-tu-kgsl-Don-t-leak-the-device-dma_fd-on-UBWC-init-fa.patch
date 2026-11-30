@@ -1,0 +1,31 @@
+From 61b4e3c3b615ed9d0c54e8129ca96d2de4b6fb7e Mon Sep 17 00:00:00 2001
+From: Emma Anholt <anholt@igalia.com>
+Date: Tue, 1 Sep 2026 12:07:43 -0700
+Subject: [PATCH 07/27] tu/kgsl: Don't leak the device/dma_fd on UBWC init
+ failure.
+
+Part-of: <https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/44152>
+
+(cherry picked from commit 35f59101b32a7d110e28c8f3e4028f2884c5dec9)
+---
+ src/freedreno/vulkan/tu_knl_kgsl.cc | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 65f18b8..acfe349 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -1566,8 +1566,8 @@ tu_knl_kgsl_load(struct tu_instance *instance, int fd)
+       device->ubwc_config.macrotile_mode = FDL_MACROTILE_8_CHANNEL;
+       break;
+    default:
+-      return vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,
+-                       "unknown UBWC version 0x%x", ubwc_version);
++      result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED, "unknown UBWC version 0x%x", ubwc_version);
++      goto fail;
+    }
+ 
+    /* kgsl unfortunately hardcodes some settings for certain GPUs and doesn't
+-- 
+2.53.0
+

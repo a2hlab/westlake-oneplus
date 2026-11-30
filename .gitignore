@@ -5,4 +5,6 @@ ports/enchilada/scripts/local.sh
 # Per-checkout settings of the Westlake scripts (see common/westlake/config.sh), and their place before the move.
 common/westlake/local.sh
 /westlake/local.sh
+# The phone tools built by common/tools/build.sh, and Python's cache of the tools.
+common/tools/out/
 __pycache__/
