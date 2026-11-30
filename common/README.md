@@ -9,6 +9,7 @@
 | [`patches/port-7.0/`](patches/port-7.0) | the community port's own patches that needed a rebase onto 7.0 (same file names as the port's) |
 | [`lib/phone.sh`](lib/phone.sh) | how a host script reaches a phone: which `adb`, `fastboot` and `hdc` to call and how (also Windows tools from WSL), and the helpers `die` and `step`; for bash, read after the model's own values |
 | [`tools/`](tools) | tools that do not depend on the model: the table [below](#tools) |
+| [`westlake/`](westlake) | the scripts that run Android apps with [Westlake](https://github.com/a2hlab/westlake) on a phone that runs these images; their own page is [westlake/README.md](westlake/README.md) |
 
 ## The rule
 
@@ -57,6 +58,9 @@ The OnePlus 6 scripts ([`ports/enchilada/scripts`](../ports/enchilada/scripts)) 
 manifests (`01-sync.sh`, `verify-pins.sh`) and apply the patches (`03-apply-patches.sh`). They find this directory
 through `COMMON_DIR` in their `config.sh`, which reads `lib/phone.sh` from it; nothing under `manifests/` or
 `patches/` is run by itself. They do not use `tools/` so far.
+
+The Westlake scripts ([`westlake/`](westlake)) are run for the OnePlus 6 so far: their `config.sh` reads
+`ports/enchilada/scripts/config.sh` for the phone's settings.
 
 The Nord N30 5G ([`ports/larry`](../ports/larry)) has no OpenHarmony product of its own: its system image is the
 image of this same build (product `fajita`), adapted afterwards, and its vendor image starts from this build's
