@@ -86,7 +86,7 @@ that report. The owner looked at the camera once more, at 20:48 that evening, an
 | Boot slots | neither slot is marked "successful", and both hold the OpenHarmony boot image. The try counter of slot A has stood at seven through every plain reboot since slot B lost its flag, for a reason nobody here knows; if it ever runs out, `fastboot set_active a` from a computer brings the slot back. Slot B was never booted ([`docs/FLASHING.md`](docs/FLASHING.md#8-ways-back)) |
 | Wi-Fi on the new layout | the radio is up and scans both bands, but the one network the phone knows was off the air when the layout was changed, so no connection has been made since |
 | Updates | no update mechanism. Images are changed with development tools only |
-| Westlake | launching an Android app through Westlake has not been tried on this phone |
+| Westlake | runs since 2026-11-30: Play Store apps install as OpenHarmony apps and start from their icons, after a reboot too; Goodreads crashes in its Bugsnag library since then ([`westlake/README.md`](westlake/README.md)) |
 
 ## Known issues
 
