@@ -1,11 +1,14 @@
 #!/system/bin/sh
-# larry-mounts: the phone's own Android partitions, read-only, under /vendor/android.
+# larry-mounts: the phone's own driver partitions, read-only, under /vendor/android.
 #
-# OnePlus Nord N30 5G.  OpenHarmony lives in three extra logical partitions of `super`
-# (ohroot_a, ohvendor_a, ohdata_a).  The Android ones are untouched and hold what this
-# hardware needs and nobody can rebuild: the vendor kernel modules (they fit this kernel,
-# which is built from the same source and configuration), the DSP/GPU/Wi-Fi/Bluetooth
-# firmware, calibration data and the Android HALs.
+# OnePlus Nord N30 5G.  Next to OpenHarmony's partitions, `super` holds what this hardware
+# needs and nobody can rebuild: the vendor kernel modules (they fit this kernel, which is
+# built from the same source and configuration), the DSP/GPU/Wi-Fi/Bluetooth firmware,
+# calibration data and the hardware libraries.  They are the phone's own vendor, odm and
+# vendor_dlkm partitions, unchanged.  The programs among them are Android programs; the C
+# library and native libraries they are linked against come from the compat partition
+# (../compat), an extract of Android's system partition.  Nothing else of Android is
+# needed, or mounted.
 #
 # init runs this synchronously in pre-init (etc/init/larry_bridge.cfg).  The timing is the
 # point: right after pre-init, init builds the "system" and "chipset" sandboxes by copying
@@ -13,7 +16,10 @@
 # OpenHarmony's services -- and this kernel looks a firmware file up in the mount
 # namespace of the process that asked for it.
 #
-#   /vendor/android/system        system_a       Android system (bionic, linker)
+#   /vendor/android/system        ohcompat_a     C library, linker, native libraries
+#                                                (system_a, Android's own system
+#                                                partition, on a phone that still has it
+#                                                and has no compat partition)
 #   /vendor/android/vendor        vendor_a       with, as on Android:
 #       .../vendor/firmware_mnt   modem_a          DSP, modem and Wi-Fi firmware
 #       .../vendor/bt_firmware    bluetooth_a
@@ -61,18 +67,24 @@ while [ ! -b $SUPER ] || [ ! -b /dev/block/loop11 ] || [ ! -b /dev/block/by-name
     sleep 0.1
 done
 
-# Logical partitions: byte offset and size inside super, slot 0 of this phone's LP
-# metadata (the first-stage init maps ohroot_a/ohvendor_a/ohdata_a the same way, on
-# loop4-6).  They change only if the Android side is reinstalled or resized.
-part() {  # directory loop-number offset size fstype options
+# Logical partitions: looked up by name in the table of `super` (bin/larry-lp reads slot 0
+# and checks it, as the first-stage init does for ohroot_a, ohvendor_a and ohdata_a on
+# loop4-6), then mapped with a loop device over that piece of `super`.
+part() {  # directory loop-number partition fstype options
     grep -q " $A/$1 " /proc/mounts && return 0
-    losetup -r -o $3 -S $4 /dev/block/loop$2 $SUPER || { log "losetup for $1 failed"; return 1; }
-    mount -t $5 -o $6 /dev/block/loop$2 $A/$1 || { log "mount $1 failed"; return 1; }
+    where=$(larry-lp $3 2>> /dev/.larry.log) || { log "no partition $3 in super"; return 1; }
+    losetup -r -o ${where% *} -S ${where#* } /dev/block/loop$2 $SUPER || { log "losetup for $1 failed"; return 1; }
+    mount -t $4 -o $5 /dev/block/loop$2 $A/$1 || { log "mount $1 failed"; return 1; }
 }
-part vendor_dlkm  8 5281677312   10174464 erofs ro
-part vendor       9 4898422784  383209472 erofs ro
-part odm         10    1048576  578146304 erofs ro
-part system      11 3119513600 1179963392 ext4  ro,noload
+part vendor_dlkm  8 vendor_dlkm_a erofs ro
+part vendor       9 vendor_a      erofs ro
+part odm         10 odm_a         erofs ro
+if larry-lp ohcompat_a > /dev/null 2>&1; then
+    part system  11 ohcompat_a    ext4  ro,noload
+else
+    part system  11 system_a      ext4  ro,noload
+    log "no compat partition: Android's own system partition is under $A/system"
+fi
 
 # Physical partitions, at the places Android mounts them inside /vendor.
 byname() {  # directory partition fstype options

@@ -16,6 +16,8 @@ echo "== device nodes"
 p 'ls -la /dev/btpower /dev/ttyHS0 /dev/kgsl-3d0 /sys/class/leds/vibrator/activate | cut -c1-90'
 echo "== clock"
 p '/vendor/bin/larry-clock status; date -u +"  phone %Y-%m-%d %H:%M:%S UTC"'; date -u +"  host  %Y-%m-%d %H:%M:%S UTC"
+echo "== data partition and boot slots"
+p 'top=; while read -r dev dir rest; do [ "$dir" = /data ] && top=$dev; done < /proc/mounts; r=; [ -e /dev/.larry-data-rescue ] && r=" (RESCUE: this is the spare partition)"; set -- $(df -h /data | tail -n 1); echo "  /data on $top$r: $2 in all, $3 used, $4 free"; for s in a b; do l=$(readlink /dev/block/by-name/boot_$s); n=${l##*/sd?}; f=$(sgdisk -i $n ${l%$n} 2> /dev/null | grep "Attribute flags" | cut -d: -f2); f=${f# }; b=${f#??}; b=$((0x${b%????????????})); echo "  slot $s: priority $((b & 3)), active $(((b >> 2) & 1)), tries $(((b >> 3) & 7)), successful $(((b >> 6) & 1)), unbootable $(((b >> 7) & 1)) (flags $f)"; done'
 [ "$1" = quick ] && exit 0
 echo "== sensors: what OpenHarmony's sensor service lists"
 p 'hidumper -s 3601 -a -l 2>&1 | grep -c "isMockSensor:false" | xargs echo "  real sensors:"; hidumper -s 3601 -a -l 2>&1 | grep -c "isMockSensor:true" | xargs echo "  mock sensors:"'

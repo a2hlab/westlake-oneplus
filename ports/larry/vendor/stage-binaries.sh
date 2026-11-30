@@ -28,6 +28,8 @@ put bridge/qcom-daemons/out/tqftpserv    bin
 put bridge/qcom-daemons/out/larry-wlfw   bin
 put bridge/qcom-daemons/out/qrtr-lookup  bin
 put vendor/out/larry-touchd              bin
+put vendor/out/larry-lp                  bin
+put vendor/out/larry-reset               bin
 put misc/out/larry-clock                 bin
 put gnss/out/loc-probe                   bin
 put sensors/out/ssc-probe                bin
@@ -35,6 +37,8 @@ put telephony/out/at-probe               bin
 put telephony/out/qmi-probe              bin
 put bt/out/libbt_vendor.z.so             lib64
 put gnss/out/vendorGnssAdapter.so        lib64
+# the video encoder (../venc/build.sh): the library OpenHarmony's codec service opens by name
+put venc/out/libavcenc_ohos.z.so         lib64/passthrough/indirect
 # builds against the finished OpenHarmony tree (audio/build_adapter.py, sensors/build_oh.py,
 # misc/build_oh.py, and platform/build_composer.py with WORK_DIR = platform/out/composer)
 put audio/out/libaudio_render_adapter.z.so   lib64

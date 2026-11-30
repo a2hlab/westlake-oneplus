@@ -7,7 +7,7 @@ phone model and one for what the models share.
 | model | codename, SoC | OpenHarmony | start here |
 |---|---|---|---|
 | OnePlus 6 | `enchilada`, SDM845 | 7.0.0.38 with SceneBoard on this branch (`oh-7.0`); 6.1 on `main` | [ports/enchilada](ports/enchilada/README.md) |
-| OnePlus Nord N30 5G (CPH2513) | `larry`, SM6375 | 7.0.0.38 on the phone's own 5.4 kernel, beside LineageOS | [ports/larry](ports/larry/README.md) |
+| OnePlus Nord N30 5G (CPH2513) | `larry`, SM6375 | 7.0.0.38 on the phone's own 5.4 kernel, as the only system on the phone | [ports/larry](ports/larry/README.md) |
 
 ## Layout
 

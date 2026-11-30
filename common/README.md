@@ -7,7 +7,7 @@
 | [`manifests/oh70-full-pinned.xml`](manifests/oh70-full-pinned.xml) | the same for the OpenHarmony 7.0 tree |
 | [`patches/oh/<project path>/`](patches/oh) | patches for OpenHarmony projects, in the directory layout of the source tree |
 | [`patches/port-7.0/`](patches/port-7.0) | the community port's own patches that needed a rebase onto 7.0 (same file names as the port's) |
-| [`tools/patch_image.py`](tools/patch_image.py) | replaces or adds files in a copy of an ext4 image (an OpenHarmony system or vendor image); needs e2fsprogs |
+| [`tools/patch_image.py`](tools/patch_image.py) | replaces or adds files in a copy of an ext4 image (an OpenHarmony system or vendor image); a replaced file goes into free blocks and the old one's blocks stay as they were, so the changed blocks can be written under a phone that runs from the old image; needs e2fsprogs |
 | [`tools/ui.py`](tools/ui.py) | drives a phone's OpenHarmony screen by its visible text, through hdc |
 
 ## Who uses it

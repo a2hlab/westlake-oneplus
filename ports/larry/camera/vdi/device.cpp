@@ -6,13 +6,16 @@
 // camera takes that queue: it copies frames into OpenHarmony's buffers, asks for photos
 // and makes every callback into the camera service, so that no callback runs inside one
 // of the service's own calls.  lock_ guards the state these three share and is never held
-// across a call to the daemon, to a surface or to the camera service.
+// across a call to the daemon, to a surface or to the camera service.  A video stream that
+// a recorder wants as H.264 has one more thread while it runs (encoder.h): the worker only
+// hands its frames over.
 #include "device.h"
 
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -37,6 +40,7 @@
 
 #include "ability.h"
 #include "daemon.h"
+#include "encoder.h"
 #include "frames.h"
 #include "log.h"
 
@@ -52,6 +56,41 @@ constexpr uint32_t PREVIEW_QUEUE = 4;       // buffers of a preview or video sur
 constexpr uint32_t PHOTO_QUEUE = 3;
 constexpr int STILL_MS = 9000;              // a photo that has not arrived by then has failed
 constexpr int PHOTO_BUFFER_MS = 3000;       // how long to wait for a free buffer of the photo surface
+// The surface of a recorder that wants finished H.264 from the camera driver (OpenHarmony's
+// video capture filter, "surface ES").  A recorder that encodes for itself brings the
+// input surface of its encoder, under another name, and gets frames.
+const char *const RECORDER_SURFACE = "EncoderSurface";
+
+// Cameras whose pictures come a half turn off what their description says.
+//
+// OpenHarmony goes by the description: it turns the viewfinder and the photos by the
+// "sensor orientation" a camera reports, and applications assume the usual values (the
+// stock Camera application does for its recordings).  The Nord N30's library reports 90
+// degrees for the back camera, and the frames it delivers here are upside down by that
+// measure (measured; the kernel's device tree gives that sensor's mounting as 270).  Rather
+// than report an unusual number, the driver gives such a camera's pictures the half turn
+// itself: frames as it copies them, photos by the angle it asks the library for, and a
+// point to focus on the other way round.  The environment variable LARRY_CAMERA_HALF_TURN
+// names the cameras: "0", or "0,1".  See the README for how it was measured.
+bool HalfTurn(int camera)
+{
+    const char *list = getenv("LARRY_CAMERA_HALF_TURN");
+    while (list != nullptr && *list != '\0') {
+        char *end = nullptr;
+        const long id = strtol(list, &end, 10);
+        if (end == list) {
+            break;
+        }
+        if (id == camera) {
+            return true;
+        }
+        list = *end == ',' ? end + 1 : end;
+        if (*end != ',' && *end != '\0') {
+            break;
+        }
+    }
+    return false;
+}
 
 int64_t NowMs()
 {
@@ -156,13 +195,23 @@ struct Stream {
     int32_t format = 0;                 // the pixel format the camera service asked for
     int kind = CAMD_YUV;                // CAMD_YUV: frames; CAMD_JPEG: photos
     bool preview = false;               // frames for a viewfinder, as opposed to a recorder
+    bool h264 = false;                  // the camera service calls it an H.264 stream (every video stream)
+    bool toRecorder = false;            // and its surface wants the H.264 itself: see encoder.h
     sptr<OHOS::Surface> surface;        // where the pictures go; none until a buffer queue is attached
     OHOS::BufferRequestConfig config {};
     int32_t captureId = -1;             // the repeating capture that feeds it, or -1
     uint32_t delivered = 0;             // frames handed over in that capture
     uint32_t seen = 0;                  // frames that arrived in that capture
     uint32_t dropped = 0;               // of those, frames no buffer was free for
+    std::shared_ptr<StreamEncoder> encoder;     // while a capture feeds a stream that goes to a recorder
 };
+
+// Whether a surface is the one of a recorder that takes H.264.  Asks the surface: not to be
+// called with the camera's lock held.
+bool WantsH264(const Stream &s, const sptr<OHOS::Surface> &surface)
+{
+    return s.h264 && s.kind == CAMD_YUV && surface != nullptr && surface->GetName() == RECORDER_SURFACE;
+}
 
 bool Convertible(int32_t format)
 {
@@ -350,7 +399,7 @@ sptr<CameraDevice> g_open;          // the camera that is open, if any
 class CameraDevice : public Vdi::ICameraDeviceVdi, public Daemon::Listener {
 public:
     CameraDevice(int id, const camd_info &info, const sptr<Vdi::ICameraDeviceVdiCallback> &callback)
-        : id_(id), info_(info), deviceCallback_(callback)
+        : id_(id), info_(info), turned_(HalfTurn(id)), deviceCallback_(callback)
     {
         controls_.zoom = 1;
     }
@@ -402,6 +451,8 @@ private:
     void Handle(const Event &event);
     void HandleFrame(const camd_frame &frame);
     void DeliverFrame(const std::shared_ptr<Stream> &stream, Slot &slot, const camd_frame &frame);
+    bool EncodeFrame(const std::shared_ptr<Stream> &stream, const std::shared_ptr<StreamEncoder> &encoder,
+                     const std::shared_ptr<BufferSet> &set, Slot &slot, const camd_frame &frame, uint32_t seen);
     bool DeliverPhoto(const std::shared_ptr<Stream> &stream, Slot &slot, const camd_frame &frame, const Still &still);
     void SendStill(const Still &still);
     void FailStill(const Still &still);
@@ -411,6 +462,7 @@ private:
 
     const int id_;
     const camd_info info_;
+    const bool turned_;                 // the pictures get a half turn here: see HalfTurn()
 
     std::mutex apiLock_;                // one call of the camera host service at a time
 
@@ -503,7 +555,7 @@ int32_t CameraDevice::Open()
     Daemon::Get().SetListener(this);
     sptr<CameraDevice> self(this);
     std::thread([self] { self->Work(); }).detach();
-    LARRY_LOGI("camera %{public}d open", id_);
+    LARRY_LOGI("camera %{public}d open%{public}s", id_, turned_ ? "; its pictures get a half turn here" : "");
     return Vdi::NO_ERROR;
 }
 
@@ -521,6 +573,10 @@ void CameraDevice::Shut(bool preempted)
         closed_ = true;
         stop_ = true;
         for (auto &entry : streams_) {
+            if (entry.second->encoder != nullptr) {
+                entry.second->encoder->Stop();
+                entry.second->encoder.reset();
+            }
             if (entry.second->surface != nullptr) {
                 surfaces.push_back(entry.second->surface);
             }
@@ -586,8 +642,13 @@ int32_t CameraDevice::GetStreamOperator(const sptr<Vdi::IStreamOperatorVdiCallba
     return Vdi::NO_ERROR;
 }
 
-void CameraDevice::SendControls(const camd_controls &controls)
+void CameraDevice::SendControls(const camd_controls &asked)
 {
+    camd_controls controls = asked;
+    if (turned_ && controls.has_point) {        // a point of the turned picture, in the sensor's own
+        controls.point[0] = 1 - controls.point[0];
+        controls.point[1] = 1 - controls.point[1];
+    }
     int rc = Daemon::Get().Call(CAMD_CONTROLS, &controls, sizeof(controls), nullptr, 0, 3000, 0);
     if (rc != 0) {
         LARRY_LOGE("camera %{public}d: the controls were not taken: %{public}d", id_, rc);
@@ -710,6 +771,7 @@ int32_t CameraDevice::CreateStreams(const std::vector<Vdi::VdiStreamInfo> &infos
             s->height = info.height_;
             s->format = info.format_;
             s->preview = info.intent_ == Vdi::PREVIEW;
+            s->h264 = info.encodeType_ == Vdi::ENCODE_TYPE_H264;
             bool again = info.streamId_ < 0 || streams_.count(info.streamId_) != 0;
             for (const auto &other : fresh) {
                 again |= other->id == s->id;
@@ -731,10 +793,17 @@ int32_t CameraDevice::CreateStreams(const std::vector<Vdi::VdiStreamInfo> &infos
     for (size_t i = 0; i < fresh.size(); i++) {
         fresh[i]->surface = MakeSurface(infos[i].bufferQueue_, fresh[i]->kind);
         fresh[i]->config = RequestConfig(*fresh[i]);
+        fresh[i]->toRecorder = WantsH264(*fresh[i], fresh[i]->surface);
+        if (fresh[i]->toRecorder && !StreamEncoder::Possible(fresh[i]->width, fresh[i]->height)) {
+            LARRY_LOGE("camera %{public}d: no stream %{public}d: the encoder does not take %{public}d x %{public}d", id_,
+                       fresh[i]->id, fresh[i]->width, fresh[i]->height);
+            return Vdi::INVALID_ARGUMENT;
+        }
         LARRY_LOGI("camera %{public}d: stream %{public}d: %{public}s %{public}d x %{public}d, format %{public}d (buffers of format "
-                   "%{public}d), intent %{public}d, encoding %{public}d%{public}s", id_, fresh[i]->id,
+                   "%{public}d), intent %{public}d, encoding %{public}d%{public}s%{public}s", id_, fresh[i]->id,
                    fresh[i]->kind == CAMD_JPEG ? "photos" : "frames", fresh[i]->width, fresh[i]->height, fresh[i]->format,
                    fresh[i]->config.format, infos[i].intent_, infos[i].encodeType_,
+                   fresh[i]->toRecorder ? ": H.264 is made here" : "",
                    fresh[i]->surface == nullptr ? ", no buffer queue yet" : "");
         if (fresh[i]->surface != nullptr) {
             LARRY_LOGI("camera %{public}d: stream %{public}d goes to surface \"%{public}s\", usage 0x%{public}llx", id_,
@@ -756,6 +825,11 @@ void CameraDevice::LeaveCaptureLocked(Stream &stream)
 {
     auto it = captures_.find(stream.captureId);
     stream.captureId = -1;
+    if (stream.encoder != nullptr) {
+        stream.delivered = stream.encoder->Delivered();     // one more may follow: the encoder ends on its own
+        stream.encoder->Stop();
+        stream.encoder.reset();
+    }
     if (it == captures_.end()) {
         return;
     }
@@ -937,35 +1011,47 @@ int32_t CameraDevice::AttachBufferQueue(int32_t streamId,
                                         const sptr<OHOS::HDI::Camera::V1_0::BufferProducerSequenceable> &producer)
 {
     std::lock_guard<std::mutex> api(apiLock_);
-    int kind;
+    std::shared_ptr<Stream> stream;
     {
         std::lock_guard<std::mutex> guard(lock_);
         auto it = streams_.find(streamId);
         if (closed_ || it == streams_.end()) {
             return closed_ ? Vdi::CAMERA_CLOSED : Vdi::INVALID_ARGUMENT;
         }
-        kind = it->second->kind;
+        stream = it->second;
     }
-    sptr<OHOS::Surface> surface = MakeSurface(producer, kind);
+    // kind, h264 and the size never change after the stream was made
+    sptr<OHOS::Surface> surface = MakeSurface(producer, stream->kind);
     if (surface == nullptr) {
         return Vdi::INVALID_ARGUMENT;
     }
     const bool readByCpu = ReadByCpu(surface);
     const std::string name = surface->GetName();
+    const bool toRecorder = WantsH264(*stream, surface);
+    if (toRecorder && !StreamEncoder::Possible(stream->width, stream->height)) {
+        LARRY_LOGE("camera %{public}d: stream %{public}d: the encoder does not take %{public}d x %{public}d", id_, streamId,
+                   stream->width, stream->height);
+        return Vdi::INVALID_ARGUMENT;
+    }
     std::lock_guard<std::mutex> guard(lock_);
     auto it = streams_.find(streamId);
     if (it == streams_.end()) {
         return Vdi::INVALID_ARGUMENT;
     }
     Stream &s = *it->second;
+    if (s.encoder != nullptr) {         // it writes to the surface before
+        s.encoder->Stop();
+        s.encoder.reset();
+    }
     s.surface = surface;
+    s.toRecorder = toRecorder;
     OHOS::BufferRequestConfig config = s.config;
     if (s.kind != CAMD_JPEG && Convertible(s.format)) {
         config.format = s.preview && IsYuv(s.format) && !readByCpu ? OHOS::GRAPHIC_PIXEL_FMT_RGBA_8888 : s.format;
     }
     s.config = config;
-    LARRY_LOGI("camera %{public}d: stream %{public}d has its buffer queue: surface \"%{public}s\", buffers of format %{public}d",
-               id_, streamId, name.c_str(), config.format);
+    LARRY_LOGI("camera %{public}d: stream %{public}d has its buffer queue: surface \"%{public}s\", buffers of format %{public}d"
+               "%{public}s", id_, streamId, name.c_str(), config.format, toRecorder ? ": H.264 is made here" : "");
     return Vdi::NO_ERROR;
 }
 
@@ -981,6 +1067,11 @@ int32_t CameraDevice::DetachBufferQueue(int32_t streamId)
         }
         surface = it->second->surface;
         it->second->surface = nullptr;      // frames of the stream are dropped until a new queue comes
+        it->second->toRecorder = false;
+        if (it->second->encoder != nullptr) {
+            it->second->encoder->Stop();
+            it->second->encoder.reset();
+        }
     }
     if (surface != nullptr) {
         surface->CleanCache();
@@ -1065,6 +1156,17 @@ int32_t CameraDevice::Capture(int32_t captureId, const Vdi::VdiCaptureInfo &info
             }
             s.captureId = captureId;
             s.delivered = s.seen = s.dropped = 0;
+            if (s.toRecorder && s.surface != nullptr) {
+                StreamEncoder::Setup setup;
+                setup.camera = id_;
+                setup.stream = s.id;
+                setup.width = s.width;
+                setup.height = s.height;
+                setup.fps = controls_.fps[1];       // the upper end of the range the application set
+                setup.surface = s.surface;
+                setup.config = s.config;
+                s.encoder = StreamEncoder::Start(setup);
+            }
         }
         captures_[captureId].streams = info.streamIds_;
         list = ActiveLocked();
@@ -1077,6 +1179,10 @@ int32_t CameraDevice::Capture(int32_t captureId, const Vdi::VdiCaptureInfo &info
             auto it = streams_.find(id);
             if (it != streams_.end() && it->second->captureId == captureId) {
                 it->second->captureId = -1;
+                if (it->second->encoder != nullptr) {
+                    it->second->encoder->Stop();
+                    it->second->encoder.reset();
+                }
             }
         }
         captures_.erase(captureId);
@@ -1279,7 +1385,11 @@ void CameraDevice::Release(const camd_frame &frame)
 
 void CameraDevice::SendStill(const Still &still)
 {
-    camd_still request = {.stream = still.streamId, .quality = still.settings.quality, .orientation = still.settings.orientation};
+    camd_still request = {
+        .stream = still.streamId,
+        .quality = still.settings.quality,
+        .orientation = (still.settings.orientation + (turned_ ? 180 : 0)) % 360,
+    };
     int rc = -EBUSY;
     // "busy" for a moment: the daemon is still clearing away the photo before
     for (int attempt = 0; attempt < 40 && rc == -EBUSY; attempt++) {
@@ -1409,8 +1519,10 @@ void CameraDevice::HandleFrame(const camd_frame &frame)
 {
     std::shared_ptr<BufferSet> set;
     std::shared_ptr<Stream> stream;
+    std::shared_ptr<StreamEncoder> encoder;
     Still still;
     bool haveStill = false, active = false;
+    uint32_t seen = 0;
     {
         std::lock_guard<std::mutex> guard(lock_);
         set = buffers_;
@@ -1427,7 +1539,8 @@ void CameraDevice::HandleFrame(const camd_frame &frame)
             haveStill = true;
         } else if (stream != nullptr && stream->kind == CAMD_YUV && stream->captureId >= 0) {
             active = true;
-            stream->seen++;
+            seen = ++stream->seen;
+            encoder = stream->encoder;
         }
     }
     Slot *slot = set->Find(frame.stream, frame.slot);
@@ -1437,10 +1550,63 @@ void CameraDevice::HandleFrame(const camd_frame &frame)
         if (stream == nullptr || !DeliverPhoto(stream, *slot, frame, still)) {
             FailStill(still);
         }
+    } else if (active && encoder != nullptr) {
+        if (EncodeFrame(stream, encoder, set, *slot, frame, seen)) {
+            return;         // the encoder gives the camera buffer back when it has read it
+        }
     } else if (active) {
         DeliverFrame(stream, *slot, frame);
     }
     Release(frame);
+}
+
+// A frame of a stream that a recorder gets as H.264: to the stream's encoder.  False when
+// the frame does not go there -- the encoder is behind, or the frame is no picture.
+bool CameraDevice::EncodeFrame(const std::shared_ptr<Stream> &stream, const std::shared_ptr<StreamEncoder> &encoder,
+                               const std::shared_ptr<BufferSet> &set, Slot &slot, const camd_frame &frame, uint32_t seen)
+{
+    const uint8_t *base = Map(slot);
+    const camd_buffer &b = slot.info;
+    if (base == nullptr) {
+        return false;
+    }
+    const uint64_t w = static_cast<uint64_t>(stream->width), h = static_cast<uint64_t>(stream->height);
+    if (b.stride < w || b.chroma_stride < w || static_cast<uint64_t>(b.stride) * (h - 1) + w > b.chroma_offset ||
+        b.chroma_offset + static_cast<uint64_t>(b.chroma_stride) * (h / 2 - 1) + w > b.length) {
+        LARRY_LOGE("camera %{public}d: stream %{public}d: the camera buffer is too small for the picture", id_, stream->id);
+        return false;
+    }
+    if (seen <= BLANK_FRAMES) {
+        SourceFrame src = {
+            .y = base,
+            .c = base + b.chroma_offset,
+            .yStride = b.stride,
+            .cStride = b.chroma_stride,
+            .crFirst = b.cr_first != 0,
+            .width = stream->width,
+            .height = stream->height,
+        };
+        ReadSync sync(slot.fd);
+        if (IsBlank(src)) {
+            return false;
+        }
+    }
+    EncoderFrame out;
+    out.y = base;
+    out.c = base + b.chroma_offset;
+    out.yStride = b.stride;
+    out.cStride = b.chroma_stride;
+    out.crFirst = b.cr_first != 0;
+    out.turned = turned_;
+    out.fd = slot.fd;
+    out.timestamp = frame.timestamp;
+    // The buffer set stays until the encoder has read the frame, whatever becomes of the
+    // streams meanwhile; the daemon ignores what is given back of an older configuration.
+    out.done = [set, frame] {
+        camd_release release = {.generation = frame.generation, .stream = frame.stream, .slot = frame.slot};
+        Daemon::Get().Post(CAMD_RELEASE, &release, sizeof(release));
+    };
+    return encoder->Push(std::move(out));
 }
 
 void CameraDevice::DeliverFrame(const std::shared_ptr<Stream> &stream, Slot &slot, const camd_frame &frame)
@@ -1473,6 +1639,7 @@ void CameraDevice::DeliverFrame(const std::shared_ptr<Stream> &stream, Slot &slo
         .crFirst = b.cr_first != 0,
         .width = stream->width,
         .height = stream->height,
+        .turned = turned_,
     };
     ReadSync sync(slot.fd);
     if (seen <= BLANK_FRAMES && IsBlank(src)) {

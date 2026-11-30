@@ -4,8 +4,8 @@ This repository holds text only: no image, executable, library, firmware file or
 blob is committed. This page lists every binary the port puts on the phone, the source it
 is built from, the script that builds it and what that build needs from outside the
 repository. Sections 5 and 6 list what the port uses from the phone itself without copying
-it, and what was left out of the repository; section 7 is the camera layer, which came
-last.
+it, and what was left out of the repository; section 7 is the camera layer, and section 8
+what came on 2026-11-30: the video encoder, and three files of the system image.
 
 Paths are relative to `ports/larry/` unless they start with `common/`.
 
@@ -13,10 +13,16 @@ The hashes are the first 12 hex digits of the SHA-256 of the file inside the ven
 Those of sections 1 and 2 are from `vendor-bridge6-plane-detach.img` (SHA-256
 `692ff288…ab904f`; images are kept outside the repository): all but the composer's were
 read from the image before it (`vendor-bridge5-keep-powered.img`, `4cfb90be…1bb266`), from
-which that one was made by replacing the composer library alone. The image on the phone
-now, `vendor-bridge8-camera.img` (`f2451509…6d9a77`), is that image with the camera layer
-of section 7: 17 entries differ, and none of them is a file of the tables in sections 1
-to 3.
+which that one was made by replacing the composer library alone.
+`vendor-bridge8-camera.img` (`f2451509…6d9a77`) is that image with the camera layer of
+section 7: 17 entries differ, and none of them is a file of the tables in sections 1 to 3.
+`vendor-bridge11-layout.img` (`67385e77…6ae132`) adds the seven files of
+[`FLASHING.md`](FLASHING.md), section 10.3: two of them are binaries, `larry-lp` and
+`larry-reset` in the table of section 1, with the hashes of that image. The image on the
+phone now, `vendor-bridge13-guard.img` (`ec2542eb…9c87a56`), differs from it in seven
+files: the camera driver and daemon (section 7, with their hashes of now), the encoder
+library (section 8), and four text files that are in this repository as they are in the
+image (`larry-bridge.sh`, `larry-guard.sh`, `larry-camera-host.sh`, `ueventd.config`).
 
 **Rebuilt: identical** means: built on 2026-11-29 from a copy of this directory with the
 scripts as committed (OpenHarmony native SDK 26.0.0.105, API 26, clang 15.0.4, on macOS)
@@ -29,8 +35,8 @@ composer was rebuilt on the build machine, with the OpenHarmony tree's own compi
 | Variable | What it names | Used by |
 |---|---|---|
 | `OHOS_NDK` | an OpenHarmony native SDK: the directory with `llvm/` and `sysroot/` | `build-ndk.sh` and every script it calls |
-| `OH_ROOT` | the OpenHarmony 7.0 source tree whose `out/fajita` holds the finished build (the OnePlus 6 product: see [`common/README.md`](../../../common/README.md)) | `audio/build_adapter.py`, `sensors/build_oh.py`, `misc/build_oh.py`, `bt/ohtest/build_ohtest.py`, `platform/build_composer.py`, `gpu/build-gpu.sh`, `camera/vdi/build_vdi.py`, `camera/tools/build_ohcam.py`; the NDK builds read two directories of it (next rows) |
-| `KERNEL_SRC` | the phone's kernel source (the revision is in [`codex-bringup-record.md`](codex-bringup-record.md)) | `bridge/qcom-daemons/build.sh`: `drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.[ch]` |
+| `OH_ROOT` | the OpenHarmony 7.0 source tree whose `out/fajita` holds the finished build (the OnePlus 6 product: see [`common/README.md`](../../../common/README.md)) | `audio/build_adapter.py`, `sensors/build_oh.py`, `misc/build_oh.py`, `bt/ohtest/build_ohtest.py`, `platform/build_composer.py`, `gpu/build-gpu.sh`, `camera/vdi/build_vdi.py`, `camera/tools/build_ohcam.py`, `system/c_utils/build_utils.py`; the NDK builds read two directories of it (next rows); `venc/build.sh` reads one header of it and calls the tree `OH_SRC` |
+| `KERNEL_SRC` | the phone's kernel source (the revision is in [`codex-bringup-record.md`](codex-bringup-record.md)) | `bridge/qcom-daemons/build.sh`: `drivers/net/wireless/ath/ath10k/qmi_wlfw_v01.[ch]`; `venc/build.sh` and `camera/vdi/build_vdi.py`: two interface headers of the video driver under `techpack/video/include/uapi/vidc/media/` |
 | `QCOM_SRC` | optional, default `$OH_ROOT/device/soc/qualcomm/sm8150/systemability`: the sources of `qrtr`, `pd-mapper`, `rmtfs` and `tqftpserv` as the OpenHarmony tree carries them | `bridge/qcom-daemons/build.sh`, `gnss/build.sh`, `build-ndk.sh` |
 | `ATH10K_SRC` | optional, default `$KERNEL_SRC/drivers/net/wireless/ath/ath10k` | `bridge/qcom-daemons/build.sh` |
 | `GNSS_HDI_INCLUDE` | optional, default `$OH_ROOT/drivers/peripheral/location/gnss/hdi_service` (one header, `location_vendor_lib.h`) | `gnss/build.sh` |
@@ -38,7 +44,8 @@ composer was rebuilt on the build machine, with the OpenHarmony tree's own compi
 `./build-ndk.sh` runs every build that needs only the NDK and those three source
 directories. The five builds that compile against the finished OpenHarmony build run where
 that tree is; each script's first lines say how. The camera layer has builds of its own,
-with needs of their own (section 7).
+with needs of their own (section 7), and so have the encoder and the rebuilt system
+library (section 8).
 
 ## 1. The bridge layer of the vendor image
 
@@ -55,6 +62,8 @@ of the same layer are text and are in `vendor/stage/` already.
 | `/vendor/bin/larry-wlfw` | 33016 | `dd5d45f5a38e` | `bridge/qcom-daemons/wlfw/larry-wlfw.c`, `$ATH10K_SRC/qmi_wlfw_v01.c` | same | identical |
 | `/vendor/bin/qrtr-lookup` | 18664 | `25178b46662d` | `$QCOM_SRC/qrtr/src/lookup.c` | same | identical |
 | `/vendor/bin/larry-touchd` | 16992 | `12b57792ac98` | `vendor/src/larry-touchd.c` | `build-ndk.sh` | identical |
+| `/vendor/bin/larry-lp` | 17744 | `b5ef1a1811ce` | `vendor/src/larry-lp.c`, `platform/metadata_format.h` | `build-ndk.sh` | identical |
+| `/vendor/bin/larry-reset` | 14296 | `58c77778ec98` | `vendor/src/larry-reset.c` | `build-ndk.sh` | identical |
 | `/vendor/bin/larry-clock` | 11504 | `8d5691193437` | `misc/timekeep/larry_clock.c` | `misc/build_ndk.sh` | identical |
 | `/vendor/bin/loc-probe` | 17160 | `46e364dcba1c` | `gnss/loc-probe.c` | `gnss/build.sh` | identical |
 | `/vendor/bin/ssc-probe` | 20000 | `1e94272453a9` | `sensors/ssc-probe.c` | `build-ndk.sh` | identical |
@@ -178,6 +187,10 @@ needs the package directory of the OpenHarmony build).
 | `ohplay` | `audio/test/ohplay.c` | `build-ndk.sh` |
 | `fbdump`, `kgsl_probe` | `tools/fbdump.c`, `tools/kgsl_probe.c` | `build-ndk.sh` |
 | `fbstat`, `jpgstat` | `tools/fbstat.c`, `tools/jpgstat.c` | `build-ndk.sh` (`jpgstat` only with `JPEG_INCLUDE` and `JPEG_LIB` set: the headers of the tree's libjpeg-turbo and a copy of the phone's `libturbojpeg.z.so`) |
+| `fbglyph` | `tools/fbglyph.c` | `build-ndk.sh` |
+| `venc-probe`, `avcenc-test`, `oh-venc-test`, `mp4stat` | `venc/venc-probe.c`, `avcenc-test.c`, `oh-venc-test.c`, `mp4stat.c`, the first two with `venc/larry_venc.c` | `venc/build.sh` (section 8) |
+| `faccprobe` | `system/c_utils/faccprobe.c` | `build-ndk.sh` |
+| `rmtest` | `system/c_utils/rmtest.cpp` | `system/c_utils/build_utils.py` (needs `OH_ROOT`; section 8) |
 | nine GPU tests | `gpu/tests/*.c` | `gpu/tests/build-tests.sh` |
 | `larry-btohtest` | `bt/ohtest/larry-btohtest.cpp` | `bt/ohtest/build_ohtest.py` (needs `OH_ROOT`) |
 | `oh-settime`, the two VDI harnesses | `misc/tests/oh_settime.cpp`, `misc/tests/vdi_harness.cpp`, `sensors/sensor_vdi_harness.cpp` | `misc/build_oh.py`, `sensors/build_oh.py` (need `OH_ROOT`) |
@@ -186,13 +199,18 @@ needs the package directory of the OpenHarmony build).
 All tools in the first seven rows were rebuilt and are identical to the ones used on the
 phone. The three rows that need `OH_ROOT` were not rebuilt. `fbstat` and `jpgstat` came
 with the camera work; built from the copies here with the commands of `build-ndk.sh`, both
-are identical to the ones used on the phone.
+are identical to the ones used on the phone. So are `fbglyph`, `faccprobe` and the four
+encoder tools, built from the copies here on 2026-11-30: they are the files on the phone
+now (the `venc-probe` of the first tests was an earlier build; the one from here was sent
+and run again, 60 pictures of 1920 × 1080 at 16 ms each). `rmtest` on the phone is the
+output of `build_utils.py` on the build machine.
 
 ## 5. The phone's own files, used where they are
 
-Nothing of the stock system is copied into an image or into this repository.
-`vendor/stage/bin/larry-mounts.sh` mounts the phone's Android partitions read-only at boot,
-and the drivers, firmware and Android libraries are used from there:
+Nothing of the stock system is copied into this repository, and nothing of it into the
+system or vendor image. `vendor/stage/bin/larry-mounts.sh` mounts the phone's own
+partitions read-only at boot, and the drivers, firmware and Android libraries are used
+from there:
 
 | Mounted at | Partition | Used for |
 |---|---|---|
@@ -202,12 +220,19 @@ and the drivers, firmware and Android libraries are used from there:
 | `/vendor/android/vendor/bt_firmware` | `bluetooth_a` | Bluetooth firmware |
 | `/vendor/android/vendor/dsp` | `dsp_a` | DSP-side libraries |
 | `/vendor/android/odm` | `odm_a` (in `super`) | board firmware and configuration |
-| `/vendor/android/system` | `system_a` (in `super`) | Android's C library and linker for the Android daemons that are run |
+| `/vendor/android/system` | `ohcompat_a` (in `super`); `system_a` on a phone that still has Android | Android's C library, linker and native libraries for the Android daemons that are run |
 | `/vendor/android/firmware` | a memory file system of links | the one firmware search path given to the kernel |
 
-The script holds the byte ranges of the four `super` partitions as numbers. They are those
-of the phone the port was made on; `tools/lp_extents.py` prints them from a copy of the
+The script finds the four `super` partitions by name, through `/vendor/bin/larry-lp`
+(until `vendor-bridge8` it held their byte ranges as numbers, those of the phone the port
+was made on). `tools/lp_extents.py` prints the same table on the host from a copy of the
 start of `super` (see [`FLASHING.md`](FLASHING.md)).
+
+`ohcompat_a` is the one place where files of the stock system are copied: the compat image
+is an extract of the phone's own `system_a`, 1726 files in 328 MiB, made by
+[`compat/build_compat.sh`](../compat/build_compat.sh) for the step that takes Android off
+the phone (`FLASHING.md`, section 10.2). It is built from the phone's partition, by its
+owner, and is not in this repository.
 
 ## 6. Left out of the repository
 
@@ -233,15 +258,18 @@ host names, paths and the phone's serial number replaced by parameters. Not carr
 Added to the vendor image after everything above ([`FLASHING.md`](FLASHING.md), section
 4.9; [`../camera/README.md`](../camera/README.md) for what the parts do). `camera/stage.sh`
 lays these files out and `common/tools/patch_image.py` writes them into a copy of the
-vendor image. The hashes are of the files in `vendor-bridge8-camera.img`.
+vendor image. The hashes are of the files in the image that is on the phone now,
+`vendor-bridge13-guard.img`. Five of the seven are as they were in
+`vendor-bridge8-camera.img`; the daemon and the driver library were replaced on 2026-11-30
+(there: 36720 bytes, `4d5cf7a6a32a`, and 93264 bytes, `39d99a736e11`).
 
 | In the image | Bytes | SHA-256 | Built from | Built by |
 |---|---|---|---|---|
-| `/vendor/bin/larry-camd` | 36720 | `4d5cf7a6a32a` | `camera/android/larry_camd.c`, `gralloc_shim.cpp`, `hal_env.c`, `camera/proto/camd_proto.h` | `camera/build.sh` (for Android) |
+| `/vendor/bin/larry-camd` | 37168 | `5eedef20824b` | `camera/android/larry_camd.c`, `gralloc_shim.cpp`, `hal_env.c`, `camera/proto/camd_proto.h` | `camera/build.sh` (for Android) |
 | `/vendor/lib64/android-camera/libthermalclient.so` | 6184 | `32ed0d64202d` | `camera/android/thermal_stub.c` | same |
 | `/vendor/lib64/android-camera/libcvface_api.so` | 9568 | `b89234a5d6e5` | `camera/android/cvface_stub.c` | same |
 | `/vendor/lib64/android-camera/libcvface_fd_api.so` | 9568 | `4b0fd1acaa92` | the same source under the other library name | same |
-| `/vendor/lib64/libcamera_host_vdi_impl_1.0.z.so` | 93264 | `39d99a736e11` | `camera/vdi/*.cpp`, `camera/client/camd_client.c` | `camera/vdi/build_vdi.py` (needs `OH_ROOT`) |
+| `/vendor/lib64/libcamera_host_vdi_impl_1.0.z.so` | 126544 | `365830e783ae` | `camera/vdi/*.cpp`, `camera/client/camd_client.c`, `venc/larry_venc.c` | `camera/vdi/build_vdi.py` (needs `OH_ROOT` and `KERNEL_SRC`) |
 | `/vendor/etc/hdfconfig/camera_host_config.hcb` | 101 | `61d632f556e0` | `camera/config/camera_host_config.hcs` | `camera/stage.sh`, with hc-gen |
 | `/vendor/etc/init/hdf_devhost.cfg` | 7242 | `ebe143b52668` | `vendor/stage/etc/init/hdf_devhost.cfg` and `camera/vendor/etc/init/camera_host.service.json` | `camera/stage.sh` |
 
@@ -271,11 +299,15 @@ partitions is replaced.
 `gralloc_shim.cpp` writes out the few declarations of Qualcomm's display HAL that it uses,
 so no header of that HAL is needed.
 
-**Rebuilt?** Not from the copy here. The sources here equal, byte for byte, those the
-binaries in the image were built from in the port's working directory, on the development
-host and on the build machine. What was run from the copy here is the last step:
-`camera/stage.sh` on those binaries gives the stage the image was made from, byte for byte,
-and `patch_image.py` with it gives the image on the phone, entry for entry (2026-11-29).
+**Rebuilt?** The driver library, yes: `build_vdi.py` run from the copy here on 2026-11-30,
+on the build machine, gives the library on the phone except for the 16 bytes of its build
+identifier (offset 0x30c), which covers the name of the directory it is built in. The
+daemon and the three stand-ins, no: the sources here equal, byte for byte, those the
+binaries in the image were built from in the port's working directory. The last step was
+run from the copy here for the image of 2026-11-29: `camera/stage.sh` on those binaries
+gives the stage that image was made from, byte for byte, and `patch_image.py` with it
+gives `vendor-bridge8-camera.img`, entry for entry. The two files of 2026-11-30 went into
+the image from a stage made by hand.
 
 **Left out of the repository**, from the camera's working directory: the build outputs,
 the two stage trees, and `deps/` (36 MiB: the Android NDK sysroot, the HAL headers, the
@@ -297,3 +329,45 @@ with everything it loads from the phone's `vendor` and `odm` partitions (sensor 
 tuning data, image-processing libraries), the allocator code `libgralloccore.so`, and
 `/vendor/bin/vndservicemanager`. All run inside the Android root directory, from the
 partitions LineageOS uses, read-only.
+
+## 8. The video encoder, and three files of the system image
+
+All of 2026-11-30. [`../venc/README.md`](../venc/README.md),
+[`../system/README.md`](../system/README.md) and [`../camera/README.md`](../camera/README.md)
+say what they are for.
+
+| In the image | Bytes | SHA-256 | Built from | Built by | Rebuilt |
+|---|---|---|---|---|---|
+| `/vendor/lib64/passthrough/indirect/libavcenc_ohos.z.so` | 27416 | `5d1db0141888` | `venc/avcenc_ohos.c`, `venc/larry_venc.c` | `venc/build.sh` | identical, from the copy here |
+| `/system/lib64/chipset-sdk-sp/libutils.z.so` | 226936 | `5eac1ea1be49` | the 22 objects of the OpenHarmony build's own library, one of them compiled again from `commonlibrary/c_utils/base/src/directory_ex.cpp` with `system/c_utils/remove-without-faccessat2.patch` | `system/c_utils/build_utils.py` (needs `OH_ROOT`) | the file in the image is this script's output |
+| `/system/app/com.ohos.camera/Camera.hap` | 11516264 | `4369512a940b` | the build's own package (11516268 bytes, `506be282745f`) with 10 places of its compiled code changed | `camera/app/patch_camera_app.py`, then OpenHarmony's signing tool | see below |
+| `/system/app/com.ohos.camera/cameraPicker.hap` | 12565564 | `27dfb7868cd9` | the build's own package (12565568 bytes, `c9011de77580`) with 8 places changed | same | see below |
+
+**What these builds need from outside the repository.**
+
+| Build | Needs |
+|---|---|
+| `venc/build.sh` | `OHOS_SDK` (the native SDK, as `OHOS_NDK` above), `KERNEL_SRC` (two headers of the video driver, `msm_vidc_utils.h` and `msm_media_info.h`), `OH_SRC` (the OpenHarmony tree: one header, `AvcEnc_Typedef.h`). None of the three headers is copied here |
+| `system/c_utils/build_utils.py` | `OH_ROOT` and the finished build in it (`OH_OUT`, when the tree holds more than one): the tree's compiler, the build's recorded commands and its 22 objects of the library; `patch` and `xz` on the machine. It writes under its own `work/` only |
+| `camera/app/patch_camera_app.py` | Python, and the two packages from the build's system image (`system/app/com.ohos.camera/`) |
+| signing the packages | an OpenHarmony SDK's `toolchains/lib/hap-sign-tool.jar` with the sample key store beside it (`OpenHarmony.p12`, the key the open-source applications are signed with), and Java |
+
+**Rebuilt?**
+
+- The encoder library: built from the copy here on the development host, identical to
+  the file in the image.
+- `libutils.z.so`: before it makes the patched library, the script makes the build's own
+  one again and compares: the object and the unstripped library are the build's byte for
+  byte, and so is the stripped library outside its packed symbol table, which another
+  version of `xz` packs 8 bytes longer (unpacked, the table is the same). The script here
+  is the one that made the file in the image.
+- The Camera packages: `patch_camera_app.py` run from the copy here on the build's two
+  packages gives the unsigned packages that were signed for the image, byte for byte, and
+  it refuses a package it does not know. A signed package is not reproducible to the
+  byte: signing the same input again gives another signature. The tool's own checks and
+  `hap-sign-tool.jar verify-app` on the result are what there is.
+
+**Left out of the repository:** the two Camera packages in every state (the build's, the
+patched ones, the signed ones), the rebuilt `libutils.z.so` and the build's own, the three
+headers named above, and OpenHarmony's `directory_ex.cpp`. The repository has the tools,
+the patch and the build scripts.
