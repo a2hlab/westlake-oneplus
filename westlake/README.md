@@ -31,7 +31,7 @@ OH transition that never plays (alpha 0, scale 0).
 
 ## What you need
 
-- the phone running OH from this repo (`scripts/11-boot-oh.sh`), hdc working;
+- the phone running OH from this repo (`ports/enchilada/scripts/11-boot-oh.sh`), hdc working;
 - a Westlake source-closure directory (`WL_SC`) with Westlake's builds: the framework and boot image (built from the
   westlake checkout below: popups are placed by its Java), resources, core libraries, ART and native runtime,
   appspawn, a runtime-library override, the bionic shim, the WebView input, the signed host HAP and a prepared app
@@ -171,8 +171,8 @@ take another path (a region check, another first screen). `LOCALE=` keeps the ph
 The phone can hang under load (it waits in Qualcomm crash-dump mode until it is restarted), so long rounds run
 under `tools/supervise-round.sh TAG [FIRST [LAST]]` (start it with `setsid nohup bash ...`). Every shell call of
 `07-round.sh` on the phone has a time limit (`DEV_TIMEOUT`, 300 s), so a hang stops the round (exit 4) instead of
-leaving it waiting; the supervisor then has the phone captured and restarted by `scripts/recover-phone.sh` (the
-kernel's own log, tasks and stacks, TrustZone's diagnostics: `scripts/crashdump.py`), waits for a phone that
+leaving it waiting; the supervisor then has the phone captured and restarted by `ports/enchilada/scripts/recover-phone.sh` (the
+kernel's own log, tasks and stacks, TrustZone's diagnostics: `ports/enchilada/scripts/crashdump.py`), waits for a phone that
 rebooted by itself, runs `03` and `04` again and resumes the round. An app the phone went away during twice gets the
 result `phone-hung` and is skipped. Settings: `recover-phone.sh`'s (its header), and `WL_ENV`, a file of settings
 sourced first (e.g. those of the 7.0 setup). The phone should start OH by itself after a reset (branch `oh-7.0`:

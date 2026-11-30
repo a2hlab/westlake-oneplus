@@ -17,7 +17,7 @@ if [ ! -d .repo ]; then
   repo init -u "$OH_MANIFEST_URL" -b "refs/tags/$OH_TAG" --no-repo-verify --depth=1
 fi
 mkdir -p .repo/local_manifests
-cp "$REPO_DIR/manifests/ohport.xml" .repo/local_manifests/ohport.xml
+cp "$COMMON_DIR/manifests/ohport.xml" .repo/local_manifests/ohport.xml
 
 step "repo sync"
 ok=0

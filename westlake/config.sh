@@ -2,7 +2,7 @@
 # Settings for running Android apps with Westlake on the OnePlus 6 (OpenHarmony 6.1 from this repo).
 # Machine paths and the names of your Westlake builds go in westlake/local.sh (git-ignored); see README.md.
 WL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-. "$WL_DIR/../scripts/config.sh"
+. "$WL_DIR/../ports/enchilada/scripts/config.sh"
 [ -f "$WL_DIR/local.sh" ] && . "$WL_DIR/local.sh"
 
 # --- Westlake checkouts and builds ---
