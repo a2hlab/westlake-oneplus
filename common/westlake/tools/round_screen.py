@@ -3,7 +3,7 @@
 without one, else 'host' (that screen) or 'partial' (that screen with something over part of it).
 
 What SceneBoard shows without an app is its desktop, or the plain white starting window of an app that has not
-drawn yet; westlake/refs/host-screen-*.png are those screens as the harness's host-screen check compares them
+drawn yet; common/westlake/refs/host-screen-*.png are those screens as the harness's host-screen check compares them
 (westlake_gap.lifecycle.screen_state, which 07-round.sh's early exit and tools/round_score.py both use).
 WL_HARNESS: the westlake-harness checkout.
 

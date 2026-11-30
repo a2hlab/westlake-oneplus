@@ -44,7 +44,7 @@ scripts/crashdump.py reset         # restart; the phone boots its default slot
 or `scripts/recover-phone.sh` for all of it (settings in its header). It then waits until OH has booted: with OH in
 `boot_b` (oh-7.0 branch, `13-flash-boot.sh`) the phone starts it by itself; otherwise it RAM-boots OH with
 `11-boot-oh.sh`, but only when `SERIAL` names the phone. `recover-phone.sh --check` only says whether a phone is in
-crash-dump mode. Corpus rounds call it from `westlake/tools/supervise-round.sh` (at the top of the repository). On 2026-11-19 `kmsg` read a
+crash-dump mode. Corpus rounds call it from `common/westlake/tools/supervise-round.sh`. On 2026-11-19 `kmsg` read a
 deliberate panic in 3.2 s (4609 log records, 1243 tasks); a whole recovery with the restart and OH's boot took about
 5 minutes.
 

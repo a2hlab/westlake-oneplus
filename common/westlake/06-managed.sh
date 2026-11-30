@@ -17,7 +17,7 @@ var=WL_APP_INPUT_$app; wl_need WL_SC WL_WESTLAKE WL_MANIFEST WL_SHIM WL_WEBVIEW_
 [ -f "$WL_OUT/framework/device-report.json" ] || die "run 04-framework.sh first"
 [ -x "$WL_OUT/override-op6/lib/appspawn-x" ] || die "run 02-bridge.sh first"
 grep -q -- "'--managed'" "$WL_MANIFEST/tools/probe_source_app.py" && [ -f "$WL_MANIFEST/tools/make_managed_bundle.py" ] \
-  || die "$WL_MANIFEST has no managed launch (see westlake/README.md)"
+  || die "$WL_MANIFEST has no managed launch (see common/westlake/README.md)"
 input=$(wl_build "${!var}")
 read -r pkg activity < <(python3 -I -c 'import json, sys
 a = json.load(open(sys.argv[1]))["application"]; print(a["package"], a["launch_activity"])' "$input/app-input.json")

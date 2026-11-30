@@ -12,7 +12,7 @@ wl_need WL_SC WL_WESTLAKE WL_OVERRIDE WL_NATIVE_RUNTIME
 grep -q 'legacy SUB_WINDOW parent' "$WL_WESTLAKE/framework/window/jni/oh_window_manager_client.cpp" \
   && grep -q 'wl_legacyHostSub' "$WL_WESTLAKE/framework/window/jni/oh_window_manager_client.cpp" \
   && grep -qF 'isWindow=*/sceneProxy_ == nullptr' "$WL_WESTLAKE/framework/window/jni/oh_window_manager_client.cpp" \
-  || die "$WL_WESTLAKE lacks the classic-window-manager fixes (see westlake/README.md)"
+  || die "$WL_WESTLAKE lacks the classic-window-manager fixes (see common/westlake/README.md)"
 ws=$WL_SC/workspace; b=$WL_OUT/bridge; rm -rf "$b"; mkdir -p "$b"
 cd "$WL_WESTLAKE"
 
@@ -32,7 +32,7 @@ lib=$b/link/liboh_adapter_bridge.so; [ -s "$lib" ] || die "no $lib"
 step "spawner (appspawn-x)"
 # The phone's kernel has no SELinux, so the spawner must admit OH's application manager by its uid alone.
 grep -q 'no SELinux on this system' "$WL_WESTLAKE/framework/appspawn-x/src/spawn_server.cpp" \
-  || die "$WL_WESTLAKE's appspawn-x needs the SELinux-free admission (see westlake/README.md)"
+  || die "$WL_WESTLAKE's appspawn-x needs the SELinux-free admission (see common/westlake/README.md)"
 a=$b/spawner; mkdir -p "$a"; echo '{}' > "$a/empty.json"
 python3 tools/compile_native_inventory.py --workspace "$ws" --inventory native/appspawn-sources.json \
   --westlake-source "$WL_WESTLAKE" --out "$a/objects" | tail -1

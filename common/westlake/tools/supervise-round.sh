@@ -8,7 +8,7 @@
 # and is skipped (a later RETRY=1 run would launch it again: finish-round.sh leaves those out). Ends when the round
 # is done (exit 0), when /data is full (3), or after MAX_RESTARTS (40) restarts (1).
 #
-# Needs 07-round.sh's settings (westlake/local.sh), and a phone that starts OH by itself after a reset (oh-7.0
+# Needs 07-round.sh's settings (common/westlake/local.sh), and a phone that starts OH by itself after a reset (oh-7.0
 # branch: 13-flash-boot.sh; with /data on its own partition, 14-data-partition.sh, the Wi-Fi login stays too), or
 # SERIAL and BOOT_IMG so that recover-phone.sh can RAM-boot it; recover-phone.sh's settings for the capture.
 # WL_ENV=FILE: settings sourced (and exported) first, e.g. those of the 7.0 setup. Log: $WL_ROUND/supervise-TAG.log;

@@ -15,9 +15,9 @@ phone model and one for what the models share.
 common/                  shared by every model
   manifests/             the OpenHarmony source trees, pinned commit by commit
   patches/oh/            patches for OpenHarmony projects
+  westlake/              Android apps with Westlake on a phone that runs these images
 ports/<codename>/        one phone model: kernel patches, build, install and boot scripts, tools, documents
   enchilada/             OnePlus 6
-westlake/                Android apps with Westlake on a phone that runs these images
 ```
 
 - **`common/`** holds what does not depend on the phone in the hand: which OpenHarmony sources are built and the
@@ -26,14 +26,16 @@ westlake/                Android apps with Westlake on a phone that runs these i
 - **`ports/<codename>/`** holds everything that is one model's own: its kernel, boot image, partition layout,
   flashing, hardware bring-up and the record of how it was done. Each has a `README.md` with its status and its
   instructions, and says where its commands are run from.
-- **`westlake/`** holds the scripts that run Android apps with Westlake on such a phone; see
-  [westlake/README.md](westlake/README.md). They take the phone's settings from `ports/enchilada/scripts/config.sh`.
+- **`common/westlake/`** holds the scripts that run Android apps with Westlake on such a phone; see
+  [common/westlake/README.md](common/westlake/README.md). They take the phone's settings from
+  `ports/enchilada/scripts/config.sh`.
 - A new model gets a new `ports/<codename>/` directory and a row in the table above. It takes from `common/` what
   it can use and keeps its own changes in its own directory.
 
 Before this layout the OnePlus 6 files sat at the top of the repository (`scripts/`, `patches/`, `manifests/`,
-`docs/`). In a checkout from before, move `scripts/local.sh` to `ports/enchilada/scripts/local.sh`: the scripts stop
-and say so until it is moved.
+`docs/`, `westlake/`). In a checkout from before, move `scripts/local.sh` to `ports/enchilada/scripts/local.sh` and
+`westlake/local.sh` to `common/westlake/local.sh`: the scripts stop and say so until they are moved. Values in
+those files that name a file of this repository need its new path as well.
 
 ## Credits and licenses
 

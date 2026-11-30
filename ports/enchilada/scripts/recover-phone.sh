@@ -26,7 +26,7 @@
 #                     administrator once), and its device node is made writable with `wsl.exe -u root chmod`.
 #                     On Linux the node must be writable already (a udev rule for 05c6:900e)
 #   RECOVER_BOOT_WAIT seconds to wait for OH's boot completion (default 900)
-# On WSL, HDC may be westlake/tools/hdc-retry.sh (with HDC_EXE), which repeats calls a dead interop socket dropped.
+# On WSL, HDC may be common/westlake/tools/hdc-retry.sh (with HDC_EXE), which repeats calls a dead interop socket dropped.
 set -uo pipefail
 . "$(dirname "$0")/config.sh"
 : "${CRASH_DIR:=$WORK_DIR/crashdumps}"
