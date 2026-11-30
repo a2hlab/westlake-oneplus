@@ -2,3 +2,6 @@
 ports/enchilada/scripts/local.sh
 # The same file where it was before the per-model layout (2026-11-29): move it to the path above.
 /scripts/local.sh
+# The phone tools built by common/tools/build.sh, and Python's cache of the tools.
+common/tools/out/
+__pycache__/

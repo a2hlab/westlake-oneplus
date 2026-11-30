@@ -14,7 +14,7 @@ result is checked with e2fsck and every file is read back and compared.
 
 A replaced file's new content goes into blocks that were free; the blocks of the old file
 are released but keep what they held.  That is for a tool that writes the changed blocks
-under a phone that is running from the old image (ports/larry/tools/sync_image.py): a
+under a phone that is running from the old image (sync_image.py, beside this file): a
 library that a hundred processes have mapped must not change under them.  They go on
 reading the old blocks until the reboot.
 

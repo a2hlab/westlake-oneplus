@@ -17,7 +17,8 @@
  * Meant for a screen that nobody draws to (display reported off, panel still powered): the
  * picture stays until the system draws its next frame.  With the backlight at 0 nothing of
  * it is visible.  Used on the N30 to check, through the in-cell touch sensor's raw
- * capacitance map, whether the liquid crystal follows the buffer (tp_picture.py).
+ * capacitance map, whether the liquid crystal follows the buffer
+ * (ports/larry/tools/tp_picture.py).
  */
 #include <errno.h>
 #include <fcntl.h>

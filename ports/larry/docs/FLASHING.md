@@ -194,7 +194,7 @@ The same `dd` through `adb` with root under LineageOS would do it; that was **no
 
 OpenHarmony goes into three new logical partitions inside the phone's `super`, in slot A.
 Everything Android has stays where it is. `super` of the port's phone after the install,
-read from a copy of its first 4 MiB with `tools/lp_extents.py`:
+read from a copy of its first 4 MiB with `common/tools/lp_extents.py`:
 
 | Partition | Byte offset in `super` | Bytes | Whose |
 |---|---|---|---|
@@ -231,7 +231,7 @@ table can be printed from a copy of the first MiB of `super`:
 
 ```sh
 gzip -dc BACKUP/super.img.gz | head -c 1048576 > WORK/super-head.bin
-python3 ports/larry/tools/lp_extents.py WORK/super-head.bin
+python3 common/tools/lp_extents.py WORK/super-head.bin
 ```
 
 Outside `super`:
@@ -815,7 +815,7 @@ new image on 2026-11-29; the copy here was run on the phone in its `quick` form.
 None of this says whether the glass shows the picture. A screenshot is drawn again by the
 render service, and the scan-out buffer (`fbdump`) is what is sent to the panel, not what
 the panel shows. Since 2026-11-29 there is a check that needs nobody at the phone:
-`tools/tp_picture.sh` on the phone, with `tools/fbpaint.c`, `tools/panel_cycle.sh` and
+`tools/tp_picture.sh` on the phone, with `common/tools/fbpaint.c`, `tools/panel_cycle.sh` and
 `tools/tp_picture.py`, reads the touch sensor's raw capacitance map while patterns are
 painted into the scan-out buffer. It was measured in both states, with a picture on the
 glass and without, and tells them apart; known issue 1 of [`../README.md`](../README.md)
@@ -933,6 +933,18 @@ the three mappings (`loop4`: 5292163072 + 2684354560, `loop5`: 7976517632 + 2097
 on `/dev/block/oh-super`) and stopped at "phone already has NEW". `check_drivers.sh quick`
 ran. `reboot_oh.py` was run only as far as its argument check.
 
+On 2026-11-30 `sync_image.py` was split in two: `tools/sync_image.py` keeps what is the
+N30's (the two partitions and where the phone has them mapped), and the compare, the write
+and the check moved to `common/tools/sync_image.py`, shared with the other models. **The
+split copy has not been run on this phone.** Against a stand-in of the same kind (a stub
+`hdc`, a file in place of `super`) it makes the same hdc calls, sends the same bytes and
+prints the same lines as the copy before it, in 16 cases
+(writes, `--freeze`, the refusals, a transfer that fails or arrives damaged), and the
+shared part wrote and verified a scratch loop device on a OnePlus 6.
+`tools/backup_parts.py` and `tools/fps_probe.py` were split the same way and have not been
+run on this phone since either; against that stand-in they make the same calls and print
+the same lines as before (four and three cases).
+
 The two scripts in the vendor image have switches of their own, files that the hdc shell can
 create: `/data/larry-skip-modem` (no modem, no Wi-Fi), `/data/larry-skip-wlan`,
 `/data/larry-skip-sensors`, `/data/larry-skip-camera` (the camera daemon is not started),
@@ -972,8 +984,11 @@ What the phone showed, in the order it was learned:
   attribute field of the `boot_a` entry (bits 48 and 49 priority, 50 active, 51 to 53 the
   tries, 55 unbootable). The unit was `/dev/block/sde` on most boots and `/dev/block/sdd` on
   one: find it through the link `/dev/block/by-name/boot_a`. `check_drivers.sh` prints the
-  decoded flags of both slots. [`tools/slot_flag.py`](../tools/slot_flag.py) works out,
-  from a dump and without writing anything, the four blocks that would set the flag. They
+  decoded flags of both slots. [`slot_flag.py`](../../../common/tools/slot_flag.py) (in
+  `common/tools`) works out, from a dump and without writing anything, the four blocks that
+  would set the flag. On a OnePlus 6, where the flag was set on the phone with `sgdisk`, the
+  four blocks it works out from a copy of the table from before are byte for byte what
+  `sgdisk` wrote. On this phone they
   have **not** been written: a damaged table there cannot be repaired over fastboot. That
   is the owner's decision. Android set this flag from its boot-control service after a
   good boot; an OpenHarmony-only phone has nothing that does, and every later

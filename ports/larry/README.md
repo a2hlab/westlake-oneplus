@@ -135,7 +135,7 @@ no consistent step.
 What does see the glass is the touch sensor. It sits inside the LCD cell, and its raw
 capacitance map (36 × 16 electrodes of about 800 counts, read from the touch driver's
 debug file `/proc/touchpanel/debug_info/baseline`) shifts by a little under one count
-between white and black above an electrode. [`tools/fbpaint.c`](tools/fbpaint.c) paints
+between white and black above an electrode. [`fbpaint.c`](../../common/tools/fbpaint.c) paints
 white, black and half-and-half patterns straight into the scan-out buffer while the
 display is reported off with the panel powered and the backlight at 0, so nothing is
 visible. [`tools/tp_picture.sh`](tools/tp_picture.sh) runs the patterns and the readings
@@ -284,14 +284,22 @@ erased ([`docs/FLASHING.md`](docs/FLASHING.md#10-openharmony-only-android-off-th
 | [`camera/`](camera) | the cameras: the daemon that runs the phone's Android camera library, OpenHarmony's driver library for it, the start scripts and configuration for the vendor image, test programs, and `app/patch_camera_app.py` for the Camera application's packages; its own [`README.md`](camera/README.md) |
 | [`venc/`](venc) | the hardware H.264 encoder: the client of the phone's video driver, the library the codec service opens, tests at three levels, `mp4stat.c`; its own [`README.md`](venc/README.md) |
 | [`system/`](system) | changes to the system image after developer mode and the GPU libraries: `c_utils/` (the patch, the script that rebuilds `libutils.z.so` outside the tree, a test, a probe of the kernel, a search of an image for other copies); its own [`README.md`](system/README.md) |
-| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), `move_data.sh` for the move of `/data` to the phone's data partition, the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`), and three tools that say something about a picture without taking it off the phone (`fbstat.c`: numbers about what the panel is being sent; `jpgstat.c`: numbers about a JPEG file; `fbglyph.c`: one small control of the user interface as characters) |
+| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), `move_data.sh` for the move of `/data` to the phone's data partition, the backup of the device-unique partitions (`backup_parts.py`), the frame-rate probe (`fps_probe.py`), the GPU driver probe (`kgsl_probe.c`) and the picture check of known issue 1 (`panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`). `sync_image.py`, `backup_parts.py` and `fps_probe.py` hold only what is the N30's own (where its partitions lie, which ones a backup leaves out, the gestures) and call the tool of the same name in `common/tools`, so they need the whole repository |
 | [`build-ndk.sh`](build-ndk.sh) | builds everything that needs only an OpenHarmony NDK |
 | `platform/peripherals/` | candidates from a parallel session, not boot-tested, not part of this commit |
 
-Two tools that do not depend on the model are in [`common/tools/`](../../common/tools):
-`patch_image.py` (files and directories into a copy of an ext4 image; a replaced file
-keeps its old blocks, so that the result can be written under a running phone) and `ui.py`
-(the screen by its visible text).
+The tools that do not depend on the model are in [`common/tools/`](../../common/tools), shared
+with the other models: `patch_image.py` (files and directories into a copy of an ext4 image; a
+replaced file keeps its old blocks, so that the result can be written under a running phone),
+`sync_image.py` (writes the changed blocks, verified), `backup_parts.py`, `lp_extents.py` (the
+partition table inside `super`), `slot_flag.py` (the slot flag calculation), `fps_probe.py`,
+`ui.py` (the screen by its visible text), the screen dump and its converter (`fbdump.c`,
+`fb2png.py`), `fbpaint.c` of the picture check, and three tools that say something about a
+picture without taking it off the phone (`fbstat.c`: numbers about what the panel is being
+sent; `jpgstat.c`: numbers about a JPEG file; `fbglyph.c`: one small control of the user
+interface as characters). All were written during this port; `patch_image.py` and `ui.py` have
+been there since 2026-11-29, the others moved there on 2026-11-30.
+[`common/README.md`](../../common/README.md) says where each has run.
 
 ## Limits that the port keeps
 
