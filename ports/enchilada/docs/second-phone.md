@@ -8,7 +8,7 @@ phones, are in `westlake/README.md` on `main` ("Two phones").
 
 The board's USB init config (`device/board/oneplus/fajita/cfg/init.fajita.usb.cfg`, installed in `vendor.img` as
 `/etc/init.fajita.usb.cfg`) writes a fixed serial number into the USB gadget, and hdc takes the gadget's serial as
-the device's key (`HDC_TARGET` in `scripts/config.sh` is that value). Two phones on these images are one hdc target:
+the device's key (`HDC_TARGET` in `model.sh` is that value). Two phones on these images are one hdc target:
 `hdc list targets` shows one entry, and `hdc -t <key>` sends each command to either phone. A round, a flash script or
 a reboot can then land on the wrong phone. Windows names the second phone's USB device with a generated instance id
 (`USB\VID_2207&PID_5000\6&...`) because its serial is taken.

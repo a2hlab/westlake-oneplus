@@ -172,7 +172,10 @@ scripts/06-make-boot.sh     # boot image (kernel + DTB + OH ramdisk)
 ```
 
 Settings are in [`scripts/config.sh`](scripts/config.sh): `WORK_DIR` (default `~/oh61-oneplus6`), `JOBS`,
-tool paths, phone serial. Put your own values in `scripts/local.sh` (git-ignored).
+tool paths, phone serial. It reads the model's own values (kernel release, boot command line, default hdc
+target, partition sizes) from [`model.sh`](model.sh) and what every model shares about reaching a phone (`adb`,
+`fastboot`, `hdc`, also as Windows tools from WSL) from [`common/lib/phone.sh`](../../common/lib/phone.sh).
+Put your own values in `scripts/local.sh` (git-ignored).
 With the build on another machine, `BUILD_HOST=<ssh host> scripts/fetch-images.sh DIR` copies its images (checked
 against its sha256) and makes a boot image from them with the kernel and DTB of an existing boot image (one made
 before kernel `0011` lacks its memory map: `scripts/test-kernel.sh` with `DTB_ONLY=1` puts it in).
@@ -255,7 +258,7 @@ bring-up record: every failure, how it showed and what fixed it.
 ## Debugging a boot
 
 - The screen's console (`console=tty0`, large font) shows only emergencies (`loglevel=1`): a flood of kernel errors
-  drawn there froze the phone (see `BOOT_CMDLINE_BASE` in `scripts/config.sh`). To watch a boot,
+  drawn there froze the phone (see `BOOT_CMDLINE_BASE` in `model.sh`). To watch a boot,
   `BOOT_CMDLINE_EXTRA=ignore_loglevel scripts/06-make-boot.sh` shows every message.
 - A phone that hangs or panics waits in Qualcomm crash-dump mode (USB `05c6:900e`) with its RAM intact; the main
   branch's `scripts/crashdump.py` reads the kernel's own log, all tasks with their stacks and TrustZone's
@@ -278,6 +281,9 @@ bring-up record: every failure, how it showed and what fixed it.
 ../../common/manifests/oh61-full-pinned.xml  every project of the tested 6.1 tree with its commit (oh70-...: the 7.0 tree)
 ../../common/patches/oh/<project path>/      patches for OpenHarmony projects
 ../../common/patches/port-7.0/               the port's own patches that needed a rebase onto 7.0
+../../common/lib/phone.sh                    how a host script reaches a phone: adb, fastboot, hdc (read by scripts/config.sh)
+../../common/tools/                          tools that do not depend on the model (see ../../common/README.md)
+model.sh                        this model's own values: kernel release, boot command line, hdc target, partition sizes
 patches/kernel/                 kernel patches + config fragment
 patches/staging/<topic>/        patches not yet proven on the phone: applied only with STAGING=<topic>
 scripts/                        host setup, sync, build, install, boot (00..15), helpers
@@ -288,7 +294,7 @@ docs/hang-2026-11-19.md         the hangs under memory pressure: how the cause (
 
 Until 2026-11-29 all of this sat at the top of the repository (`scripts/`, `patches/`, `manifests/`, `docs/`,
 `camera/`); the `main` branch still has that layout. A checkout that has a `scripts/local.sh` from before the move:
-move it to `ports/enchilada/scripts/local.sh`.
+move it to `ports/enchilada/scripts/local.sh` (the scripts stop and say so until it is moved).
 
 ## Credits and licenses
 
