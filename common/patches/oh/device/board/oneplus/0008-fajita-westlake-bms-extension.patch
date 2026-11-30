@@ -1,0 +1,395 @@
+Westlake's bundle manager extension: OH's bundle manager installs a Westlake managed bundle without a signature.
+
+Westlake runs each Android app the Play Store installs as an OH app of its own, a bundle made on the phone from the
+Westlake host HAP with the app's name, icon and launcher activity. OH installs only signed bundles, so the phone signed
+each one with OpenHarmony's public development key, kept on the phone. With this extension the image's bundle manager
+accepts such a bundle unsigned, and the phone needs no signing key.
+
+- libwestlake_bms_ext.z.so (westlake_bundle_mgr_ext.cpp) is a BundleMgrExt, named in /system/etc/app/bms-extensions.json:
+  the bundle manager asks it first to verify every HAP (BmsExtensionDataMgr::HapVerify). A signed HAP, or one that
+  is not a Westlake managed bundle, gets "no extension", and the bundle manager verifies it as without one. An
+  unsigned Westlake managed bundle is accepted with a provision of its own: release, os_integration, APL normal,
+  app ID <bundle>_westlake, app identifier westlake.<bundle>, no ACLs or privileges.
+- A Westlake managed bundle: every file byte for byte the Westlake host's (/system/etc/westlake/managed-host.hap,
+  in this image) except module.json, the resource table (resources.index, ResourceTable.txt) and the launcher icon;
+  module.json with the managed-launch description, one page ability, no extension abilities, no overlay, not
+  debuggable, no permission but INTERNET and GET_NETWORK_INFO. It can only run the host's program, as an ordinary
+  app.
+- Code signing: the image is built without OH code signing (code_signature_support_oh_code_sign=false), so the
+  bundle manager does not ask for a code signature from these bundles (compileSdkType OpenHarmony).
+- Measured on a OnePlus 6, OH 7.0 (2026-11-30): an app from the Play Store installed unsigned through Westlake's
+  helper and opened; a bundle with one byte of the host's code changed, and one asking for the camera, were refused.
+  Needs build/0004 (the target in the external-deps whitelist).
+
+diff --git a/fajita/BUILD.gn b/fajita/BUILD.gn
+--- a/fajita/BUILD.gn
++++ b/fajita/BUILD.gn
+@@ -24,6 +24,8 @@
+     "test:test",
+     # "drivers/bluetooth:libbt_vendor",
+     "napi_module:napi_module",
++    # Westlake: its managed bundles install without a signature (westlake_bms_ext/BUILD.gn)
++    "westlake_bms_ext:westlake_bms_ext_all",
+     "//device/soc/qualcomm/sdm845/hardware/display:display_buffer_model",
+     "//device/soc/qualcomm/sdm845/hardware/display:display_composer_model",
+     "//device/soc/qualcomm/sdm845/hardware:hardware_group",
+diff --git a/fajita/westlake_bms_ext/BUILD.gn b/fajita/westlake_bms_ext/BUILD.gn
+new file mode 100644
+index 0000000..dc00e41
+--- /dev/null
++++ b/fajita/westlake_bms_ext/BUILD.gn
+@@ -0,0 +1,49 @@
++# Westlake's bundle manager extension (westlake_bundle_mgr_ext.cpp): OH's bundle manager installs a Westlake managed
++# bundle, the Westlake host HAP with an Android app's name and icon, without a signature.
++import("//build/ohos.gni")
++
++ohos_shared_library("westlake_bms_ext") {
++  sources = [ "westlake_bundle_mgr_ext.cpp" ]
++  cflags_cc = [ "-std=c++17" ]
++  external_deps = [
++    "ability_base:want",
++    "appverify:libhapverify",
++    "bundle_framework:appexecfwk_base",
++    "bundle_framework:appexecfwk_core",
++    "bundle_framework:bundlemgr_extension",
++    "c_utils:utils",
++    "hilog:libhilog",
++    "init:libbegetutil",
++    "ipc:ipc_single",
++    "json:nlohmann_json_static",
++    "relational_store:native_rdb",
++    "zlib:shared_libz",
++  ]
++  install_images = [ "system" ]
++  install_enable = true
++  part_name = "qualcomm_products"
++}
++
++# Names the library to the bundle manager (BmsExtensionDataMgr reads /system/etc/app/bms-extensions.json).
++ohos_prebuilt_etc("bms-extensions.json") {
++  source = "bms-extensions.json"
++  relative_install_dir = "app"
++  install_images = [ "system" ]
++  part_name = "qualcomm_products"
++}
++
++# The Westlake host HAP every managed bundle is made from (Westlake's installer, OhManagedBundle).
++ohos_prebuilt_etc("managed-host.hap") {
++  source = "managed-host.hap"
++  relative_install_dir = "westlake"
++  install_images = [ "system" ]
++  part_name = "qualcomm_products"
++}
++
++group("westlake_bms_ext_all") {
++  deps = [
++    ":bms-extensions.json",
++    ":managed-host.hap",
++    ":westlake_bms_ext",
++  ]
++}
+diff --git a/fajita/westlake_bms_ext/bms-extensions.json b/fajita/westlake_bms_ext/bms-extensions.json
+new file mode 100644
+index 0000000..adb3fd3
+--- /dev/null
++++ b/fajita/westlake_bms_ext/bms-extensions.json
+@@ -0,0 +1,9 @@
++{
++    "bms-extensions": {
++        "bundle-mgr": {
++            "extension-name": "WestlakeBundleMgrExt",
++            "libpath": "/system/lib/libwestlake_bms_ext.z.so",
++            "lib64path": "/system/lib64/libwestlake_bms_ext.z.so"
++        }
++    }
++}
+diff --git a/fajita/westlake_bms_ext/westlake_bundle_mgr_ext.cpp b/fajita/westlake_bms_ext/westlake_bundle_mgr_ext.cpp
+new file mode 100644
+index 0000000..c9fcf5c
+--- /dev/null
++++ b/fajita/westlake_bms_ext/westlake_bundle_mgr_ext.cpp
+@@ -0,0 +1,190 @@
++/*
++ * Westlake's bundle manager extension: OH's bundle manager installs a Westlake managed bundle (ADR-0008) without a
++ * signature.
++ *
++ * Westlake runs each Android app the Play Store installs as an OH app of its own: an OH bundle named after the
++ * Android package, made on the phone from the Westlake host HAP. Its program is the host's (the bundle only carries
++ * the app's name, icon and launcher activity); the Android app itself runs in Westlake's runtime. OH installs only
++ * signed bundles, so the phone used to sign each one with a development key kept on the phone.
++ *
++ * With this extension (bms-extensions.json names it), OH's bundle manager asks it first to verify a HAP
++ * (BmsExtensionDataMgr::HapVerify):
++ * - a signed HAP, or one that is not a Westlake managed bundle: "no extension", and the bundle manager verifies it
++ *   as it always does (Security::Verify::HapVerify);
++ * - an unsigned HAP that is a Westlake managed bundle: accepted, with a provision of its own (a release, normal-APL
++ *   app; issuer and app ID say Westlake; no ACLs, no privileges).
++ * A Westlake managed bundle is one whose every file is the Westlake host's, byte for byte (WESTLAKE_HOST, in this
++ * image), except its module.json, its resource table (resources.index, ResourceTable.txt) and its launcher icon; and whose module.json keeps to what Westlake's
++ * installer writes: the managed-launch description, one page ability, no extension abilities, no overlay, not
++ * debuggable, and no permissions but the network ones. Such a bundle can only run the host's program, with the rights
++ * of an ordinary app.
++ */
++#include <cstdint>
++#include <cstring>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "bundle_mgr_ext.h"
++#include "bundle_mgr_ext_register.h"
++#include "contrib/minizip/unzip.h"
++#include "interfaces/hap_verify.h"
++#include "util/signature_info.h"
++#include "hilog/log.h"
++#include "nlohmann/json.hpp"
++#include "parameter.h"
++
++namespace OHOS {
++namespace AppExecFwk {
++namespace {
++constexpr const char *WESTLAKE_HOST = "/system/etc/westlake/managed-host.hap";
++constexpr const char *MANAGED_DESCRIPTION = "Westlake managed launch (ADR-0008)";
++constexpr const char *ISSUER = "Westlake managed launch";
++const std::set<std::string> NETWORK_PERMISSIONS = {"ohos.permission.INTERNET", "ohos.permission.GET_NETWORK_INFO"};
++constexpr uint32_t API_VERSION_BASE = 1000;
++constexpr size_t MAX_ENTRY = 64 * 1024 * 1024;
++
++#define WL_LOG(level, fmt, ...) \
++    HILOG_IMPL(LOG_CORE, level, 0xD001120, "WestlakeBms", fmt, ##__VA_ARGS__)
++
++bool ReadZip(const std::string &path, std::map<std::string, std::string> &entries)
++{
++    unzFile zip = unzOpen64(path.c_str());
++    if (zip == nullptr) {
++        return false;
++    }
++    bool ok = unzGoToFirstFile(zip) == UNZ_OK;
++    while (ok) {
++        unz_file_info64 info;
++        char name[512];
++        if (unzGetCurrentFileInfo64(zip, &info, name, sizeof(name), nullptr, 0, nullptr, 0) != UNZ_OK ||
++            info.uncompressed_size > MAX_ENTRY || entries.count(name) != 0 || unzOpenCurrentFile(zip) != UNZ_OK) {
++            ok = false;
++            break;
++        }
++        std::string data(static_cast<size_t>(info.uncompressed_size), '\0');
++        int got = data.empty() ? 0 : unzReadCurrentFile(zip, data.data(), static_cast<unsigned>(data.size()));
++        unzCloseCurrentFile(zip);
++        if (got != static_cast<int>(data.size())) {
++            ok = false;
++            break;
++        }
++        entries.emplace(name, std::move(data));
++        int next = unzGoToNextFile(zip);
++        if (next == UNZ_END_OF_LIST_OF_FILE) {
++            break;
++        }
++        ok = next == UNZ_OK;
++    }
++    unzClose(zip);
++    return ok;
++}
++
++bool Variable(const std::string &name)
++{
++    return name == "module.json" || name == "resources.index" || name == "ResourceTable.txt" ||
++        name.rfind("resources/base/media/", 0) == 0;
++}
++
++/* The module.json of a managed bundle, as Westlake's installer (OhManagedBundle) writes it; its bundle name. */
++bool ManagedModule(const std::string &text, std::string &bundleName)
++{
++    nlohmann::json json = nlohmann::json::parse(text, nullptr, false);
++    if (!json.is_object() || !json["app"].is_object() || !json["module"].is_object()) {
++        return false;
++    }
++    const auto &app = json["app"];
++    const auto &module = json["module"];
++    if (!app["bundleName"].is_string() || module.value("description", "") != MANAGED_DESCRIPTION) {
++        return false;
++    }
++    bundleName = app["bundleName"].get<std::string>();
++    if (app.value("debug", false) || app.contains("targetBundleName") || module.contains("targetModuleName") ||
++        app.value("bundleType", "app") != "app" || module.value("type", "") != "entry" ||
++        module.contains("extensionAbilities") || !module["abilities"].is_array() || module["abilities"].size() != 1) {
++        WL_LOG(LOG_WARN, "%{public}s: module.json is not a managed bundle's", bundleName.c_str());
++        return false;
++    }
++    if (module.contains("requestPermissions")) {
++        if (!module["requestPermissions"].is_array()) {
++            return false;
++        }
++        for (const auto &permission : module["requestPermissions"]) {
++            if (!permission.is_object() || !permission["name"].is_string() ||
++                NETWORK_PERMISSIONS.count(permission["name"].get<std::string>()) == 0) {
++                WL_LOG(LOG_WARN, "%{public}s: requests a permission a managed bundle does not", bundleName.c_str());
++                return false;
++            }
++        }
++    }
++    return true;
++}
++}
++
++class WestlakeBundleMgrExt : public BundleMgrExt {
++public:
++    bool CheckApiInfo(const BundleInfo &bundleInfo) override
++    {
++        // As the bundle manager checks it without an extension.
++        auto system = std::make_tuple(static_cast<uint32_t>(GetSdkApiVersion()),
++            static_cast<uint32_t>(GetSdkMinorApiVersion()), static_cast<uint32_t>(GetSdkPatchApiVersion()));
++        auto compatible = std::make_tuple(bundleInfo.compatibleVersion % API_VERSION_BASE,
++            bundleInfo.compatibleMinorVersion, bundleInfo.compatiblePatchVersion);
++        return compatible <= system;
++    }
++
++    ErrCode HapVerify(const std::string &filePath, Security::Verify::HapVerifyResult &hapVerifyResult,
++        bool readFile, const std::string &localCertDir) override
++    {
++        (void) readFile;
++        (void) localCertDir;
++        Security::Verify::SignatureInfo signature;
++        if (Security::Verify::ParseHapSignatureInfo(filePath, signature) != Security::Verify::SIGNATURE_NOT_FOUND) {
++            return ERR_BUNDLEMANAGER_INSTALL_FAILED_SIGNATURE_EXTENSION_NOT_EXISTED;
++        }
++        std::map<std::string, std::string> bundle, host;
++        std::string bundleName;
++        if (!ReadZip(filePath, bundle) || bundle.count("module.json") == 0 ||
++            !ManagedModule(bundle["module.json"], bundleName)) {
++            return ERR_BUNDLEMANAGER_INSTALL_FAILED_SIGNATURE_EXTENSION_NOT_EXISTED;
++        }
++        if (!ReadZip(WESTLAKE_HOST, host)) {
++            WL_LOG(LOG_ERROR, "cannot read %{public}s", WESTLAKE_HOST);
++            return ERR_BUNDLEMANAGER_INSTALL_FAILED_SIGNATURE_EXTENSION_NOT_EXISTED;
++        }
++        for (const auto &[name, data] : bundle) {
++            if (Variable(name)) {
++                continue;
++            }
++            auto it = host.find(name);
++            if (it == host.end() || it->second != data) {
++                WL_LOG(LOG_WARN, "%{public}s: %{public}s is not the Westlake host's", bundleName.c_str(), name.c_str());
++                return ERR_BUNDLEMANAGER_INSTALL_FAILED_SIGNATURE_EXTENSION_NOT_EXISTED;
++            }
++        }
++        Security::Verify::ProvisionInfo info;
++        info.versionCode = 1;
++        info.versionName = "1.0";
++        info.uuid = Security::Verify::GenerateUuidByKey(std::string(ISSUER) + ":" + bundleName);
++        info.type = Security::Verify::ProvisionType::RELEASE;
++        info.distributionType = Security::Verify::AppDistType::OS_INTEGRATION;
++        info.bundleInfo.bundleName = bundleName;
++        info.bundleInfo.developerId = "westlake";
++        info.bundleInfo.apl = "normal";
++        info.bundleInfo.appFeature = "hos_normal_app";
++        info.bundleInfo.appIdentifier = "westlake." + bundleName;
++        info.issuer = ISSUER;
++        info.appId = "westlake";   // the bundle manager names the app bundleName_appId
++        info.fingerprint = "westlake";
++        info.validity.notBefore = 0;
++        info.validity.notAfter = 4102444799;   // 2099-12-31
++        hapVerifyResult.SetProvisionInfo(info);
++        WL_LOG(LOG_INFO, "%{public}s: a Westlake managed bundle, installed without a signature", bundleName.c_str());
++        return ERR_OK;
++    }
++};
++
++REGISTER_BUNDLEMGR_EXT(WestlakeBundleMgrExt);
++}
++}
+diff --git a/fajita/westlake_bms_ext/managed-host.hap b/fajita/westlake_bms_ext/managed-host.hap
+new file mode 100644
+index 0000000000000000000000000000000000000000..204faa3911410a7714604e7a39f02508b2e4535d
+GIT binary patch
+literal 10051
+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
+V+!;k2Mg?);@iokYhx=K}e*w*kd&>X-
+
+literal 0
+HcmV?d00001
+

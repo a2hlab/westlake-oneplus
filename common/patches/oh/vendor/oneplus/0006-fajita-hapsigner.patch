@@ -1,0 +1,21 @@
+OH's own C++ HAP signing tool (developtools/hapsigner/hapsigntool_cpp, target hap-sign-tool) in the product, so
+that it builds for the phone. Westlake's installer helper (westlake_installd) signs each app's managed OH bundle
+with it on the device, after the Play Store installs the app; before, it ran OH's Java tool. The tool is not put in
+an image (its BUILD.gn sets install_enable = false): build it with
+  ./build.sh --product-name fajita ... --build-target developtools/hapsigner/hapsigntool_cpp:hap-sign-tool
+and take out/fajita/developtools/hapsigner/hap-sign-tool.
+
+diff --git a/fajita/config.json b/fajita/config.json
+--- a/fajita/config.json
++++ b/fajita/config.json
+@@ -396,6 +396,10 @@
+         {
+           "component": "ace_ets2bundle",
+           "features": []
++        },
++        {
++          "component": "hapsigner",
++          "features": []
+         }
+       ]
+     },

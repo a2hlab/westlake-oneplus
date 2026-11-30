@@ -1,0 +1,11 @@
+const.product.brand=OnePlus
+const.build.product=larry
+const.product.model=CPH2513
+const.product.name=OnePlus Nord N30 5G
+const.product.manufacturer=OnePlus
+# The phone's kernel has no hmdfs (OpenHarmony's distributed file system).  With this the
+# storage service makes the user's storage (/storage/media/100/local, /storage/cloud/100)
+# from plain bind mounts instead.  Without it starting the user's storage fails at every
+# boot, the account never counts as unlocked, and the media library -- with it Camera,
+# Gallery and the file picker -- refuses to run.
+const.distributed_file_property.enabled=false

@@ -1,0 +1,10 @@
+// Read by OpenHarmony's camera host service (libcamera_host_service_1.0.z.so) when the
+// camera_host process starts: the driver libraries to load from /vendor/lib64.  The N30's
+// library asks the camera daemon what the cameras can do, so nothing else is listed here.
+// Compiled with hc-gen to camera_host_config.hcb.
+root {
+    module = "larry_camera";
+    vdiLibList = [
+        "libcamera_host_vdi_impl_1.0.z.so"
+    ];
+}

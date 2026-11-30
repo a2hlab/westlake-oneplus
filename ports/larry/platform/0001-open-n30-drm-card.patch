@@ -1,0 +1,72 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
+@@ -32,8 +32,8 @@
+ {
+     DISPLAY_LOGD();
+     if (mDrmFd == nullptr) {
+-        const std::string name("msm");
+-        int drmFd = drmOpen(name.c_str(), nullptr);
++        const std::string name("/dev/dri/card0");
++        int drmFd = open(name.c_str(), O_RDWR | O_CLOEXEC);
+         if (drmFd < 0) {
+             DISPLAY_LOGE("drm file:%{public}s open failed %{public}s", name.c_str(), strerror(errno));
+             return nullptr;
+@@ -129,8 +129,10 @@
+     DISPLAY_CHK_RETURN((ret), DISPLAY_FAILURE,
+         DISPLAY_LOGE("DRM_CLIENT_CAP_ATOMIC set failed %{public}s", strerror(errno)));
+ 
+-    ret = drmSetMaster(GetDrmFd());
+-    DISPLAY_CHK_RETURN((ret), DISPLAY_FAILURE, DISPLAY_LOGE("can not set to master errno : %{public}d", errno));
++    if (!drmIsMaster(GetDrmFd())) {
++        ret = drmSetMaster(GetDrmFd());
++        DISPLAY_CHK_RETURN((ret), DISPLAY_FAILURE, DISPLAY_LOGE("unable to acquire DRM master errno %{public}d", errno));
++    }
+ 
+     ret = drmIsMaster(GetDrmFd());
+     DISPLAY_CHK_RETURN((!ret), DISPLAY_FAILURE, DISPLAY_LOGE("is not master : %{public}d", errno));
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
+@@ -221,7 +221,12 @@
+             DISPLAY_LOGE("drm file:%{public}s open failed %{public}s", drmFile, strerror(errno));
+             return HDF_ERR_BAD_FD;
+         }
+-        drmDropMaster(drmFd);
++        // An allocator must leave modesetting to the compositor. Closing a first
++        // open releases the primary node so a later allocation can retry.
++        if (drmIsMaster(drmFd)) {
++            close(drmFd);
++            return HDF_FAILURE;
++        }
+         struct gbm_device *gbmDevice = hdi_gbm_create_device(drmFd);
+         grallocManager->drmFd = drmFd;
+         if (gbmDevice == nullptr) {
+@@ -240,6 +245,9 @@
+ static void DeInitGbmDevice(GrallocManager *grallocManager)
+ {
+     DISPLAY_LOGD();
++    if (grallocManager->gbmDevice == nullptr) {
++        return;
++    }
+     hdi_gbm_device_destroy(grallocManager->gbmDevice);
+     if (grallocManager->drmFd > 0) {
+         close(grallocManager->drmFd);
+@@ -330,6 +338,9 @@
+     GrallocManager *grallocManager = GetGrallocManager();
+     DISPLAY_CHK_RETURN((grallocManager == nullptr), HDF_ERR_INVALID_PARAM, DISPLAY_LOGE("gralloc manager failed");
+         GRALLOC_UNLOCK());
++    int ret = InitGbmDevice(g_drmFileNode, grallocManager);
++    DISPLAY_CHK_RETURN((ret != HDF_SUCCESS), ret, DISPLAY_LOGE("gralloc manager failed"); \
++        GRALLOC_UNLOCK());
+     struct gbm_bo *bo = hdi_gbm_bo_create(grallocManager->gbmDevice, allocWidth, allocHeight, drmFmt,
+         ConvertUsageToGbm(info->usage));
+     DISPLAY_CHK_RETURN((bo == nullptr), HDF_DEV_ERR_NO_MEMORY, DISPLAY_LOGE("gbm create bo failed"); \
+@@ -472,9 +483,6 @@
+     GrallocManager *grallocManager = GetGrallocManager();
+     DISPLAY_CHK_RETURN((grallocManager == nullptr), HDF_ERR_INVALID_PARAM, DISPLAY_LOGE("gralloc manager failed"); \
+         GRALLOC_UNLOCK());
+-    int ret = InitGbmDevice(g_drmFileNode, grallocManager);
+-    DISPLAY_CHK_RETURN((ret != HDF_SUCCESS), ret, DISPLAY_LOGE("gralloc manager failed"); \
+-        GRALLOC_UNLOCK());
+     grallocManager->referCount++;
+     GRALLOC_UNLOCK();
+     return HDF_SUCCESS;

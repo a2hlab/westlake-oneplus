@@ -104,6 +104,6 @@ bus errors 53 ms before the audio DSP reported its crash).
 
 ## A worked example
 
-The `oh-7.0` branch's [`docs/hang-2026-11-19.md`](https://github.com/a2hlab/westlake-oneplus/blob/oh-7.0/docs/hang-2026-11-19.md):
+[`docs/hang-2026-11-19.md`](hang-2026-11-19.md):
 these captures, two stress scripts and a probe module traced the phone's hangs to 26 MB of firmware-protected memory
 in the kernel's memory map (kernel patch `0011`).
