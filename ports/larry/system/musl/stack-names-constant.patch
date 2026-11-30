@@ -1,0 +1,39 @@
+--- a/pthread_create.c
++++ b/pthread_create.c
+@@ -33,19 +33,19 @@
+ void stack_naming(struct pthread *new) {
+ 	size_t size_len;
+ 	unsigned char *start_addr;
+-	char name[ANON_STACK_NAME_SIZE];
++	/* The names are string constants: a 5.4 kernel (Android's PR_SET_VMA_ANON_NAME, before Linux 5.17
++	 * copied the name) keeps the pointer and reads the name from the process at every read of
++	 * /proc/PID/maps. A name in a buffer on this stack became whatever the stack later held there,
++	 * newlines included, and parsers of the maps file failed (Bugsnag's unwinder: Goodreads). */
+ 	if (new->guard_size) {
+-		snprintf(name, ANON_STACK_NAME_SIZE, "guard:%d", new->tid);
+-		prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, new->map_base, new->guard_size, name);
++		prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, new->map_base, new->guard_size, "guard");
+ 		start_addr = new->map_base + new->guard_size;
+ 		size_len = new->map_size - new->guard_size;
+-		memset(name, 0, ANON_STACK_NAME_SIZE);
+ 	} else {
+ 		start_addr = new->map_base;
+ 		size_len = new->map_size;
+ 	}
+-	snprintf(name, ANON_STACK_NAME_SIZE, "stack:%d", new->tid);
+-	prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, start_addr, size_len, name);
++	prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, start_addr, size_len, "stack");
+ };
+ 
+ #ifdef RESERVE_SIGNAL_STACK
+@@ -72,9 +72,7 @@
+ 
+ 	pthread_t self = __pthread_self();
+ 	self->signal_stack = stack;
+-	char name[ANON_STACK_NAME_SIZE];
+-	snprintf(name, ANON_STACK_NAME_SIZE, "signal_stack:%d", __pthread_self()->tid);
+-	prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, signal_stack.ss_sp, signal_stack.ss_size, name);
++	prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, signal_stack.ss_sp, signal_stack.ss_size, "signal_stack");
+ 	return;
+ }
+ 

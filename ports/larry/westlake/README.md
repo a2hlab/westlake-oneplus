@@ -21,8 +21,12 @@ adds them to a pair built before; the two images on the phone were made that way
 | ohroot_a | `a2b92fba49c63e72…` | `6393670187a92dbb…` (35 blocks, 0.1 MiB) |
 | ohvendor_a | `ec2542eb19629aa3…` (what `super` held; the mounted copy was `c3a6ed24…`, same files) | `943ba7acb5bc023c…` (7 blocks) |
 
-**The next image written to this phone with `sync_image.py` must be made from the "After" images**, or from a
-build that has the two patches: the old images no longer match the partitions, and the tool refuses.
+The system image changed again afterwards (the C library, [`../system/musl/README.md`](../system/musl/README.md):
+`69478db5fddf708d…`).
+
+**The next image written to this phone with `sync_image.py` must be made from the images on the phone**
+([`../docs/FLASHING.md`](../docs/FLASHING.md), section 4.7), or from a build that has the patches: older images no
+longer match the partitions, and the tool refuses.
 
 ## Measured on 2026-11-30
 

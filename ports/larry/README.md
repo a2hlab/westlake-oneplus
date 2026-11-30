@@ -14,7 +14,7 @@ state on 2026-11-30.
 | [`docs/notes/gpu.md`](docs/notes/gpu.md) | working notes of the GPU part: decisions, the 27 Mesa patches, defects found, tests |
 | [`camera/README.md`](camera/README.md) | the cameras: how the phone's own camera library is run for OpenHarmony, which way up its pictures stand and why, the build, the checks, what is missing |
 | [`venc/README.md`](venc/README.md) | the hardware H.264 encoder: why recordings had no picture, how the phone's video driver is used, the checks, the limits |
-| [`system/README.md`](system/README.md) | the two changes to the system image of 2026-11-30: a utility library rebuilt because this kernel lacks a system call, and the Camera application's corrected packages |
+| [`system/README.md`](system/README.md) | the three changes to the system image of 2026-11-30: a utility library rebuilt because this kernel lacks a system call, the Camera application's corrected packages, and the C library rebuilt so that the names of memory regions stay readable on this kernel |
 | [`docs/codex-bringup-record.md`](docs/codex-bringup-record.md) | the record of the first bring-up session, which this page replaced |
 
 The system image is the OnePlus 6 build ([`ports/enchilada`](../enchilada/README.md),

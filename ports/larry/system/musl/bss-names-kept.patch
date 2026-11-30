@@ -1,0 +1,48 @@
+--- a/dynlink.c
++++ b/dynlink.c
+@@ -8553,6 +8553,36 @@
+ 	}
+ }
+ 
++/* A kernel before Linux 5.17 (Android's PR_SET_VMA_ANON_NAME, e.g. 5.4) keeps the name's address and reads
++ * the name from the process at every read of /proc/PID/maps, so the name has to stay where it is. A name in
++ * a buffer on the stack became whatever the stack later held there, newlines included, and parsers of the
++ * maps file failed. Each name is kept once, for the life of the process, and used again when a library of
++ * the same name is loaded again; called with the loader's lock held or before other threads exist. */
++struct bss_vma_name {
++	struct bss_vma_name *next;
++	char name[];
++};
++
++static const char *kept_bss_vma_name(const char *name)
++{
++	static struct bss_vma_name *names;
++	struct bss_vma_name *p;
++	for (p = names; p; p = p->next) {
++		if (!strcmp(p->name, name)) {
++			return p->name;
++		}
++	}
++	size_t len = strlen(name) + 1;
++	p = malloc(sizeof(*p) + len);
++	if (!p) {
++		return ".bss";
++	}
++	memcpy(p->name, name, len);
++	p->next = names;
++	names = p;
++	return p->name;
++}
++
+ static void set_bss_vma_name(char *path_name, void *addr, size_t zeromap_size)
+ {
+ 	char so_bss_name[ANON_NAME_MAX_LEN];
+@@ -8567,7 +8597,7 @@
+ 		}
+ 	}
+ 
+-	prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, addr, zeromap_size, so_bss_name);
++	prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, addr, zeromap_size, kept_bss_vma_name(so_bss_name));
+ }
+ 
+ static void find_and_set_bss_name(struct dso *p)
