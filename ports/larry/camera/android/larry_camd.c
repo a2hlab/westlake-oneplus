@@ -1031,6 +1031,22 @@ static uint8_t copy_modes(const camera_metadata_t *m, uint32_t tag, uint8_t *out
     return n;
 }
 
+/* How far a camera's pictures have to be turned clockwise to stand upright on the phone
+ * held upright.  The library says it twice: in the camera's description, which is what
+ * Android goes by, and in the older camera_info.  The description counts. */
+static int orientation_of(const struct camera_info *info, int *described)
+{
+    camera_metadata_ro_entry_t e;
+    int turn = info->orientation;
+    *described = -1;
+    if (info->static_camera_characteristics &&
+        find_camera_metadata_ro_entry(info->static_camera_characteristics, ANDROID_SENSOR_ORIENTATION, &e) == 0 && e.count == 1) {
+        *described = e.data.i32[0];
+        turn = *described;
+    }
+    return ((turn % 360) + 360) % 360;
+}
+
 static int do_info(int id, struct camd_info *out)
 {
     struct camera_info info = {0};
@@ -1040,8 +1056,9 @@ static int do_info(int id, struct camd_info *out)
     }
     const camera_metadata_t *m = info.static_camera_characteristics;
     camera_metadata_ro_entry_t e;
+    int described;
     out->facing = info.facing == CAMERA_FACING_BACK ? CAMD_FACING_BACK : info.facing == CAMERA_FACING_FRONT ? CAMD_FACING_FRONT : CAMD_FACING_OTHER;
-    out->orientation = info.orientation;
+    out->orientation = orientation_of(&info, &described);
     out->max_zoom = 1;
     if (find_camera_metadata_ro_entry(m, ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, &e) == 0 && e.count == 4) {
         memcpy(out->active_array, e.data.i32, sizeof(out->active_array));
@@ -1327,7 +1344,13 @@ int main(int argc, char **argv)
     }
     for (int id = 0; id < cameras; id++) {      /* the library wants to be asked once before an open */
         struct camera_info info = {0};
-        module->get_camera_info(id, &info);
+        int described;
+        if (module->get_camera_info(id, &info) == 0) {
+            int turn = orientation_of(&info, &described);
+            say("camera %d: %s, pictures stand upright after %d degrees clockwise (description: %d, camera_info: %d)", id,
+                info.facing == CAMERA_FACING_BACK ? "back" : info.facing == CAMERA_FACING_FRONT ? "front" : "other", turn,
+                described, info.orientation);
+        }
     }
     pthread_t t;
     if (pthread_create(&t, NULL, request_thread, NULL) || listen(server, 2)) {

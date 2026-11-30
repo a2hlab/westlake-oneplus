@@ -13,4 +13,8 @@ while [ $n -lt 120 ] && ! /system/bin/grep -q '@larry-camd$' /proc/net/unix 2> /
     n=$((n + 1))
     /system/bin/sleep 0.5
 done
+# The back camera (0) delivers its frames a half turn off what the phone's camera library
+# says about the sensor: measured, see the README ("Which way up").  The driver turns the
+# pictures of the cameras named here.  Empty: every camera as the library describes it.
+export LARRY_CAMERA_HALF_TURN=0
 exec /vendor/bin/hdf_devhost "$@"

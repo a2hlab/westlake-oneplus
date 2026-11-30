@@ -5,14 +5,16 @@ phone's own 5.4 kernel. It was installed beside LineageOS; since the evening of 
 it is the only system on the phone: Android's system partitions, its data and its boot
 images are gone. The hardware is driven by the phone's own vendor kernel modules and
 firmware, used from the driver partitions where LineageOS kept them. This page is the
-state on 2026-11-29.
+state on 2026-11-30.
 
 | Page | What it is |
 |---|---|
 | [`docs/FLASHING.md`](docs/FLASHING.md) | the whole procedure, from an unlocked phone on LineageOS to the images below, with the ways back, and the last step that takes Android off the phone (section 10). It is the record of one phone written as a procedure: nobody has repeated it from start to end |
 | [`docs/BINARIES.md`](docs/BINARIES.md) | every binary the port puts on the phone: its source, the script that builds it, what was rebuilt and compared |
 | [`docs/notes/gpu.md`](docs/notes/gpu.md) | working notes of the GPU part: decisions, the 27 Mesa patches, defects found, tests |
-| [`camera/README.md`](camera/README.md) | the cameras: how the phone's own camera library is run for OpenHarmony, the build, the checks, what is missing |
+| [`camera/README.md`](camera/README.md) | the cameras: how the phone's own camera library is run for OpenHarmony, which way up its pictures stand and why, the build, the checks, what is missing |
+| [`venc/README.md`](venc/README.md) | the hardware H.264 encoder: why recordings had no picture, how the phone's video driver is used, the checks, the limits |
+| [`system/README.md`](system/README.md) | the two changes to the system image of 2026-11-30: a utility library rebuilt because this kernel lacks a system call, and the Camera application's corrected packages |
 | [`docs/codex-bringup-record.md`](docs/codex-bringup-record.md) | the record of the first bring-up session, which this page replaced |
 
 The system image is the OnePlus 6 build ([`ports/enchilada`](../enchilada/README.md),
@@ -47,8 +49,11 @@ The last column says who checked:
 | GNSS | the engine starts and stops | through OpenHarmony's location service the modem accepted start and stop. No position indoors in 15 s; not tried under open sky | host |
 | Clock | time survives a reboot | restored at 5 s of uptime from the RTC counter and a stored offset; phone and host agreed to the second | host |
 | Battery | level, charging state, health, plug type, voltage, temperature | read by OpenHarmony's battery service from the kernel. Remaining energy, charge type and average current carry nothing usable | host |
-| Cameras | preview and photos, back and front camera, in the stock Camera application | the application's preview stream (1440 × 1080) and photo stream (4000 × 3000 back, 2304 × 1728 front) are configured and the shutter saves JPEGs to the media library: five photos on the boot of the image that is on the phone now. The preview rectangle of the scan-out buffer is not black and changes; a photo's coarse brightness grid fits the preview's in one orientation. Numbers only: no picture was taken off the phone or looked at, and nobody looked at the screen. Photos of this application come out a quarter turn off, and video recording does not work: see the next table and [`camera/README.md`](camera/README.md) | host |
+| Cameras | preview and photos with the back and the front camera, video recording with the back camera, in the stock Camera application | the application's preview stream (1440 × 1080) and photo stream (4000 × 3000 back, 2304 × 1728 front) are configured and the shutter saves JPEGs to the media library. A recording of about six seconds is an MP4 file with a sound track and a picture track: H.264, 1920 × 1080, 173 samples at 29.9 a second, every sample parses. Numbers only: no picture of the room was taken off the phone or looked at, and nobody looked at the screen ([`camera/README.md`](camera/README.md)) | host |
+| Cameras, which way up | the back camera's picture, the application's controls, the rotation of photos and recordings | the owner reported "the camera app is upside down" in the evening of 2026-11-29. Since then the driver turns the back camera's frames by a half turn and the application's direction tables are corrected. With the phone lying flat: the glow of the camera's lamp lies on the side of the picture where the lamp is, in the viewfinder and in a photo; the application takes the phone for upright, draws its zoom label upright, saves a photo as 3000 × 4000 and marks a recording "show turned 90 degrees". **Nobody has looked since**; landscape positions and the front camera are not measured ([`camera/README.md`](camera/README.md), "Which way up") | host |
+| Video encoder | H.264 on the phone's hardware encoder, for the Camera application and through OpenHarmony's codec service | generated pictures of 320 × 240 to 1920 × 1080 come back as one access unit each and decode on the host to the pictures that went in; through the codec service 45 pictures in, 45 access units out, from buffers and from a surface ([`venc/README.md`](venc/README.md)). H.264 only; nobody has played a recording | host |
 | User storage, media library | the user's storage is mounted and the account counts as unlocked | `acm dump -i 100` says `Verified: true` after a boot, `/storage/media/100/local` is mounted, the media library process stays up and takes the Camera application's photos. Before the parameter of known issues, table 2, none of this held, and the Camera application froze waiting for the media library. Gallery and the file picker were not tried | host |
+| Removing directories | OpenHarmony's services can remove a directory that holds something | on this kernel the utility library's two removal functions returned "done" and removed nothing. With the library rebuilt from patched source a planted tree is gone after either function, and `bm clean` empties an application's cache, which it did not before ([`system/README.md`](system/README.md)) | host |
 
 The owner's observations of 2026-11-29 (the picture, Wi-Fi, the camera) were all reported
 during one boot, the one from 11:31 to 12:18. It ran the vendor image from before the fix
@@ -57,14 +62,18 @@ timeout, so the panel was not powered down while the owner looked. With the vend
 that is on the phone now, the picture on the glass after a wake is measured by the host
 (known issue 1). The owner then woke the phone with the power key, at 14:12 that day,
 and reported "finger swipe worked. camera is nt working". The cameras were brought up after
-that report; the owner has not tried them since.
+that report. The owner looked at the camera once more, at 20:48 that evening, and reported
+"the camera app is upside down"; what was changed for that has not been seen by anybody.
 
 ### Does not work, or is open
 
 | Part | State |
 |---|---|
-| Video recording | the recording has sound and no picture. The camera delivers the video frames, but this OpenHarmony build has no H.264 encoder that works on the phone: its codec list names Rockchip hardware encoders, and the software fallback needs a library the open-source tree does not have ([`camera/README.md`](camera/README.md), known gap 1) |
-| Photo rotation in the stock Camera application | photos are saved a quarter turn off: the application's substitute for the motion service asks for the wrong rotation in every position the phone was measured in. The driver turns a photo as the interface defines, and an application that asks for the standard rotation gets an upright photo ([`camera/README.md`](camera/README.md), known gap 2). Not seen with the phone held upright: nobody held it |
+| The camera, seen by a person | not done since the changes of 2026-11-30. Whether the back camera's picture stands upright now rests on one measurement with the camera's lamp. Landscape positions, the front camera's recording and the blurred still between photo and video mode are not measured ([`camera/README.md`](camera/README.md), known gap 1) |
+| Playing a recording, video decoders | not tried. The recordings have the right structure; whether Gallery or any player on the phone shows them is open |
+| H.265, and the codec list | not bridged. The build's codec list is another phone's: an application that asks for H.264 by type gets the working encoder, one that picks a listed hardware encoder by name or asks for H.265 gets an error ([`venc/README.md`](venc/README.md)) |
+| Directory removal outside the utility library | 15 more files of the system image carry a copy of the code that cannot remove directories on this kernel: 14 libraries (media framework, updater, mission manager) and the utility library's Rust binding. No use of a copy was found and none was ruled out. The complete fix is the missing system call in the kernel ([`system/README.md`](system/README.md)) |
+| Updating an application that has native libraries | failed before the utility library was rebuilt (`installd rename dir failed`); not tried again since |
 | Microphones through OpenHarmony | not tested. The microphones were recorded straight from ALSA only; the capture adapter is in the image |
 | Earpiece, headset | no route set up; only the speaker and the two microphones |
 | Bluetooth beyond scanning | classic discovery ran and found no device in any run; pairing, connections and audio were not tried |
@@ -221,6 +230,10 @@ real power-down. The picture check above uses it for its dark state.
 | The user's storage is made of plain bind mounts: `const.distributed_file_property.enabled=false` in [`product_larry.para`](vendor/stage/etc/param/product_larry.para) | the phone's kernel has no `hmdfs`, and without it starting the user's storage failed at every boot, the account never counted as unlocked and the media library did not run | nothing of OpenHarmony's distributed file system: no files shared between devices | `hmdfs` in the kernel, which means a new boot image |
 | A camera preview for the screen is converted to RGBA by the camera driver ([`camera/vdi/frames.cpp`](camera/vdi/frames.cpp)) | Mesa on this phone imports RGB buffers only, so the render service cannot draw the YUV buffers a camera normally fills | one conversion of every preview frame on the processor; not measured | YUV import in Mesa's zink/Turnip path |
 | The camera daemon gets three stand-in libraries in place of the phone's ([`camera/vendor/bin/larry-camd.sh`](camera/vendor/bin/larry-camd.sh)) | the thermal client library hangs a camera close when Android's thermal daemon is not there; SenseTime's two face libraries were left out at the owner's request | no camera figures reach a thermal daemon (there is none); no face attributes or tracking from SenseTime's code. Qualcomm's face detection stays | a thermal policy of OpenHarmony's that knows about the camera |
+| The camera driver turns every frame of the back camera by a half turn: `LARRY_CAMERA_HALF_TURN=0` in [`larry-camera-host.sh`](camera/vendor/bin/larry-camera-host.sh) | the frames the phone's camera library delivers here are a half turn off the orientation it reports (the owner's "upside down", the kernel's device tree, a measurement with the lamp) | none in time: the turn happens in the copy that is made anyway. If the measurement was read the wrong way, the back camera is upside down now, and that one line undoes it | whatever tells the phone's camera library how the sensor is mounted; under Android the same library delivers upright pictures |
+| The stock Camera application's two packages are replaced by patched ones in the system image ([`camera/app/patch_camera_app.py`](camera/app/patch_camera_app.py)) | its substitute for the motion service takes an upright phone for one lying on its side, and three of its tables hold the rotations of another back camera | 18 places of compiled code changed without the source, for one version of the application; the packages are signed again with OpenHarmony's public sample key, as the stock ones are | the application's source |
+| `libutils.z.so` in the system image is rebuilt from patched source ([`system/c_utils/`](system/c_utils)) | the kernel has no `faccessat2` system call, and OpenHarmony's directory removal asks in a way that needs it: it removed nothing and reported success | one library of the image is not the build's. 15 other files with the same code are not fixed | `faccessat2` in the kernel, which means a new boot image; and the patch in OpenHarmony's source |
+| The hardware encoder is reached through the name of a library the open-source tree lacks, `libavcenc_ohos.z.so` ([`venc/avcenc_ohos.c`](venc/avcenc_ohos.c)), and the camera driver encodes the Camera application's recordings itself | this build has no encoder for the phone: its codec list is another phone's, and the Camera application expects H.264 from the camera driver | the working encoder is listed as a software codec, under a name that says nothing of the hardware; H.264 only | a codec component for the phone's video driver and a codec list of its own |
 | Images are changed by writing changed blocks from the running phone ([`tools/sync_image.py`](tools/sync_image.py)) | it lets the port go on with nobody at the phone | development tooling, not an update mechanism: it writes under a mounted file system, needs the exact image that is on the phone, and depends on a reboot right after | a real update path does not exist yet |
 
 Two more choices with a cost. The modem's storage service works on copies in RAM, so that
@@ -234,14 +247,15 @@ chroot.
 | Partition | Image | SHA-256 |
 |---|---|---|
 | `boot_a`, `boot_b` | `boot-oh7-larry.img` as `platform/build-boot.py` makes it: the kernel with both patches, OpenHarmony's ramdisk, the plain first stage ([`docs/FLASHING.md`](docs/FLASHING.md#42-the-boot-image)) | `fe0cf41f05cd5680004fde1ed7dcc1222068982e9f59eb46a1b9fcf83c4bf047` |
-| `ohroot_a` | `system-gpu.img`: the build's system image, adapted, with developer mode and the GPU libraries | `e8f417d7c6b90525dcd0e17f43f61a89b57ed1d937104e9f76fc55e942fadbbc` |
-| `ohvendor_a` | `vendor-bridge11-layout.img`: the bridge layer, the GPU libraries, the composer with the fix of known issue 1, the cameras, and `/data` on the phone's data partition | `67385e77a6dd85c39de00e430d4aa92c4b67fd774e5039f73f5609f87a6ae132` |
+| `ohroot_a` | `system-cam2.img`: the build's system image, adapted, with developer mode and the GPU libraries, the Camera application's corrected packages and the rebuilt `libutils.z.so` | `a2b92fba49c63e72da1c908cd423a43b1d158ea39e232d4a490f460c8648739e` |
+| `ohvendor_a` | `vendor-bridge13-guard.img`: the bridge layer, the GPU libraries, the composer with the fix of known issue 1, the cameras with the half turn and the encoder, the encoder library for the codec service, and `/data` on the phone's data partition | `ec2542eb19629aa33cf653c22bd7278a0959b4ce0d3ce3d975b08eeba9c87a56` |
 | `ohcompat_a` | `compat.img`: the C library, linker and native libraries of the phone's Android build, for its driver programs to run on (328 MiB) | `39f7abc3ebc578b027b28ec541e23206ec2811011baca21f7638d412b4ea8012` |
 | `userdata` | OpenHarmony's data (104 GiB) | |
 | `ohdata_a` | the spare for `/data`: the data as they were when they moved to `userdata` | |
 
-The partitions with a hash were read back on the phone after they were written, on
-2026-11-29, and hash to these images. The images themselves are kept outside the
+The partitions with a hash were read back on the phone after they were written (the boot
+and compat images on 2026-11-29, the system and vendor images on 2026-11-30) and hash to
+these images. The images themselves are kept outside the
 repository, which holds text only. They are not exactly what the scripts here produce:
 [`docs/FLASHING.md`](docs/FLASHING.md#48-how-far-the-scripts-alone-get) lists the
 differences.
@@ -267,14 +281,17 @@ erased ([`docs/FLASHING.md`](docs/FLASHING.md#10-openharmony-only-android-off-th
 | [`bridge/qcom-daemons/`](bridge/qcom-daemons) | the N30 parts of the modem helpers (`pd-mapper`, `rmtfs`, `tqftpserv`) and the Wi-Fi firmware helper `larry-wlfw` |
 | [`audio/`](audio), [`bt/`](bt), [`gnss/`](gnss), [`sensors/`](sensors), [`misc/`](misc), [`telephony/`](telephony) | per hardware area: the adapter between OpenHarmony's driver interface and the phone's driver, its build script, probes and tests. `misc/` has the vibrator and the clock; `telephony/` has two probes and nothing else |
 | [`gpu/`](gpu) | the Mesa build script, the 27 patches, the scripts that put the libraries into the images, tests |
-| [`camera/`](camera) | the cameras: the daemon that runs the phone's Android camera library, OpenHarmony's driver library for it, the start scripts and configuration for the vendor image, test programs; its own [`README.md`](camera/README.md) |
-| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), `move_data.sh` for the move of `/data` to the phone's data partition, the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`), and two tools that give numbers about a picture without taking it off the phone (`fbstat.c`: what the panel is being sent; `jpgstat.c`: a JPEG file) |
+| [`camera/`](camera) | the cameras: the daemon that runs the phone's Android camera library, OpenHarmony's driver library for it, the start scripts and configuration for the vendor image, test programs, and `app/patch_camera_app.py` for the Camera application's packages; its own [`README.md`](camera/README.md) |
+| [`venc/`](venc) | the hardware H.264 encoder: the client of the phone's video driver, the library the codec service opens, tests at three levels, `mp4stat.c`; its own [`README.md`](venc/README.md) |
+| [`system/`](system) | changes to the system image after developer mode and the GPU libraries: `c_utils/` (the patch, the script that rebuilds `libutils.z.so` outside the tree, a test, a probe of the kernel, a search of an image for other copies); its own [`README.md`](system/README.md) |
+| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), `move_data.sh` for the move of `/data` to the phone's data partition, the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`), and three tools that say something about a picture without taking it off the phone (`fbstat.c`: numbers about what the panel is being sent; `jpgstat.c`: numbers about a JPEG file; `fbglyph.c`: one small control of the user interface as characters) |
 | [`build-ndk.sh`](build-ndk.sh) | builds everything that needs only an OpenHarmony NDK |
 | `platform/peripherals/` | candidates from a parallel session, not boot-tested, not part of this commit |
 
 Two tools that do not depend on the model are in [`common/tools/`](../../common/tools):
-`patch_image.py` (files and directories into a copy of an ext4 image) and `ui.py` (the
-screen by its visible text).
+`patch_image.py` (files and directories into a copy of an ext4 image; a replaced file
+keeps its old blocks, so that the result can be written under a running phone) and `ui.py`
+(the screen by its visible text).
 
 ## Limits that the port keeps
 
@@ -283,7 +300,8 @@ Spelled out in [`docs/FLASHING.md`](docs/FLASHING.md#9-limits-that-were-kept-and
 - the modem's storage partitions, the OPLUS copies of them and `persist` are never written;
 - the partition table of the boot storage unit is not written, which is why no slot is
   marked successful;
-- a new kernel or first stage is not flashed with nobody at the phone;
+- a new kernel or first stage is not flashed with nobody at the phone, and the C library
+  of the system image is not changed that way either;
 - the kernel does not suspend.
 
 ## History
@@ -310,3 +328,12 @@ Spelled out in [`docs/FLASHING.md`](docs/FLASHING.md#9-limits-that-were-kept-and
   scripts here build; a 328 MiB extract of Android's system partition replaces it for the
   driver programs; OpenHarmony's data move to the phone's data partition; Android's
   system partitions are deleted and its data erased.
+- 2026-11-29, night, to 2026-11-30: video recording, at the owner's "yes do hardware
+  encoder". The phone's hardware H.264 encoder is used straight from its kernel driver, by
+  the camera driver for the Camera application and by a small library for OpenHarmony's
+  codec service. After the owner's "the camera app is upside down": a half turn of the
+  back camera's frames in the driver, and the Camera application's direction tables
+  corrected in its packages. On the way, the reason why no service could remove a
+  directory on this kernel (a system call from Linux 5.8), and the utility library rebuilt
+  without it; the boot guard no longer needs the system image's libraries for its way
+  back to the bootloader.

@@ -11,7 +11,7 @@ This is the record of how one phone got there, written down as a procedure. It i
 tested installer.
 
 - Nobody has run it from the first step to the last, on this phone or on a second one. The
-  phone the port was made on got its images in steps between 2026-11-27 and 2026-11-29, in
+  phone the port was made on got its images in steps between 2026-11-27 and 2026-11-30, in
   two working sessions, and some of those steps were done by hand.
 - Sections 3 to 9 describe OpenHarmony installed beside LineageOS, which is how the port
   was made. Since the evening of 2026-11-29 the port's phone is OpenHarmony only
@@ -39,14 +39,15 @@ the script here does, and each place says what was compared.
 | 2.2 backup of the device-unique partitions | done as written, but only after OpenHarmony was running (2026-11-29) |
 | 4.1 kernel | done by hand |
 | 4.2 boot image | `build-boot.py`: done as written with the copy here (2026-11-29), and its output is on the phone; the first stage in it is the first session's binary, `build-first-stage.sh` was not run again |
-| 4.3 system image | adaptation and GPU libraries: done as written; developer mode: done as written, on another base image |
+| 4.3 system image | adaptation and GPU libraries: done as written; developer mode: done as written, on another base image; the Camera application's packages and the rebuilt `libutils.z.so`: done as written with the copies here (2026-11-30) |
 | 4.4 vendor image | base script: an earlier version made the first install's image, the one here was not run; bridge layer, GPU and panel files: done as written; the buffer library: done by hand |
 | 4.5 Mesa for the GPU | done as written in the port's working directory; the copy here was not re-run |
 | 4.6 display composer | done as written with the copy here, on the build machine |
-| 4.9 cameras | the builds: done as written in the port's working directory, not re-run from the copy here; the layout and the image: done as written with the copies here (2026-11-29) |
+| 4.9 cameras | the daemon's build: done as written in the port's working directory, not re-run from the copy here; the driver: built again from the copy here (2026-11-30), the phone's but for its build identifier; the layout and the image: done as written with the copies here (2026-11-29), the files of 2026-11-30 put in from a stage made by hand |
+| 4.10 video encoder | done as written with the copy here (2026-11-30): the library it builds is the one on the phone, byte for byte |
 | 5 first flash through fastboot | done as written with the first image set (2026-11-28), which booted but did not get as far as a picture; with the final images: not run |
 | 6 first boot | described from the logs of the boots that were observed |
-| 7 the loop for every later change | done as written, nine images in one day and then the images of section 10; of the copies here, the sync tool and the check ran on the phone, the reboot tool did not; the guard acted three times, on test images of section 10 |
+| 7 the loop for every later change | done as written, nine images in one day, then the images of section 10, then two system and two vendor images on 2026-11-30; of the copies here, the sync tool and the check ran on the phone, the reboot tool did not; the guard acted three times, on test images of section 10 |
 | 8 ways back | `set_active a`: done on every reboot; flashing a whole vendor image through fastbootd: done three times (2026-11-29); LineageOS boot image back to boot LineageOS: done before the install, not since, and not possible after section 10; older image pairs and slot B: not run |
 | 10 OpenHarmony only | done as written on 2026-11-29 with the working copies of the scripts; of the copies here, the data move ran on the phone against stand-ins, the flashing script only as far as its argument check |
 
@@ -351,6 +352,33 @@ python3 common/tools/patch_image.py WORK/devmode/system-devmode.img IMAGES/syste
    The image is named `system-larry.img` here because that is the name `flash-platform.py`
    looks for.
 
+Two more changes, both of 2026-11-30, both put in with `patch_image.py` and the loop of
+section 7:
+
+```sh
+# 4. the Camera application's two packages with their direction tables corrected:
+#    ../camera/README.md, "Build", step 4 (patch_camera_app.py, then OpenHarmony's signing tool)
+#    -> WORK/sys/system/app/com.ohos.camera/Camera.hap and cameraPicker.hap
+
+# 5. the utility library without the system call this kernel lacks, where the OpenHarmony build is:
+OH_ROOT=OH_ROOT OH_OUT=out/fajita python3 ports/larry/system/c_utils/build_utils.py
+#    -> system/c_utils/work/fixed/libutils.z.so; copy it to WORK/sys/system/lib64/chipset-sdk-sp/
+
+python3 common/tools/patch_image.py IMAGES/system-larry.img NEW-SYSTEM.img WORK/sys "system/=u:object_r:system_file:s0"
+```
+
+4. The stock Camera application takes an upright phone for one lying on its side and holds
+   rotation values for another back camera; [`../camera/README.md`](../camera/README.md),
+   "Which way up", has the measurements. The tool changes 10 and 8 places of the two
+   packages' compiled code and accepts only the version it knows (6.0.1.130). **Done as
+   written** with the copy here; its two packages, signed, are in the image on the phone.
+5. OpenHarmony removes directories with a call that needs Linux 5.8; on this kernel nothing
+   was removed and success was reported ([`../system/README.md`](../system/README.md)).
+   `build_utils.py` first makes the build's own library again, to the byte, and then the
+   same with one patch. **Done as written** with the copy here; its output is the library
+   in the image on the phone. Fifteen other files of the image carry the same code and
+   are not changed by this.
+
 What the phone's system image has in addition, **done by hand** in the first session, with no
 script: the power manager library rebuilt with
 [`platform/0006-boot-display-grace.patch`](../platform/0006-boot-display-grace.patch) and
@@ -373,6 +401,8 @@ OH_ROOT=OH_ROOT python3 ports/larry/audio/build_adapter.py
 OH_ROOT=OH_ROOT python3 ports/larry/sensors/build_oh.py vdi
 OH_ROOT=OH_ROOT python3 ports/larry/misc/build_oh.py vdi
 #    and the composer, section 4.6. Bring the out/ directories together in one checkout.
+#    the encoder library, section 4.10, on the development host:
+OHOS_SDK=OHOS_NDK KERNEL_SRC=KERNEL_SRC OH_SRC=OH_ROOT sh ports/larry/venc/build.sh
 
 # 3. the bridge layer into the image
 sh ports/larry/vendor/stage-binaries.sh
@@ -396,13 +426,16 @@ cp WORK/vendor0/data.img IMAGES/data.img
    run again on 2026-11-29: 12 of the 13 files it builds for the image came out bit-identical
    to the phone's, and `pd-mapper` is a later build variant ([`BINARIES.md`](BINARIES.md)).
    The three builds against the OpenHarmony tree were changed only to take the tree from
-   `OH_ROOT` and were not re-run after that.
+   `OH_ROOT` and were not re-run after that. `venc/build.sh` was run from the copy here on
+   2026-11-30 (section 4.10).
 3. `vendor/build_vendor.py` writes everything under `vendor/stage/` into a copy of the base:
    the scripts that mount the phone's Android partitions and start its drivers, the init
    and driver-host configurations, and the binaries. **Done as written**: it made
    `vendor-bridge1` to `vendor-bridge4`. Since section 10 the stage also holds
    `etc/fstab.larry` with two lines for `/data`, `bin/larry-data.sh`, and the programs
-   `larry-lp` and `larry-reset`. **That stage is for a phone whose `userdata` belongs to
+   `larry-lp` and `larry-reset`, and since 2026-11-30 the encoder library
+   (`lib64/passthrough/indirect/libavcenc_ohos.z.so`) and the device rule for the encoder
+   in `etc/ueventd.config`; `build_vendor.py` was not run with those. **That stage is for a phone whose `userdata` belongs to
    OpenHarmony** (section 10.3 says why): for an install beside Android, take
    `etc/fstab.larry`, `bin/larry-data.sh` and its line in `etc/init/larry_bridge.cfg` out
    of the stage first. The stage without them is what ran until `vendor-bridge8`; the
@@ -517,8 +550,8 @@ why `0008` was needed, is known issue 1 of [`../README.md`](../README.md).
 | Partition | Image | SHA-256 | How it got there |
 |---|---|---|---|
 | `boot_a`, `boot_b` | `boot-oh7-larry.img` as `build-boot.py` makes it, 46813184 bytes (section 4.2) | `fe0cf41f05cd5680004fde1ed7dcc1222068982e9f59eb46a1b9fcf83c4bf047` | fastboot, 2026-11-29 (section 10) |
-| `ohroot_a` | `system-gpu.img` | `e8f417d7c6b90525dcd0e17f43f61a89b57ed1d937104e9f76fc55e942fadbbc` | `sync_image.py`, 2026-11-29 |
-| `ohvendor_a` | `vendor-bridge11-layout.img` | `67385e77a6dd85c39de00e430d4aa92c4b67fd774e5039f73f5609f87a6ae132` | `sync_image.py`, 2026-11-29 (section 10) |
+| `ohroot_a` | `system-cam2.img` | `a2b92fba49c63e72da1c908cd423a43b1d158ea39e232d4a490f460c8648739e` | `sync_image.py`, 2026-11-30 |
+| `ohvendor_a` | `vendor-bridge13-guard.img` | `ec2542eb19629aa33cf653c22bd7278a0959b4ce0d3ce3d975b08eeba9c87a56` | `sync_image.py`, 2026-11-30 |
 | `ohcompat_a` | `compat.img` (section 10.2) | `39f7abc3ebc578b027b28ec541e23206ec2811011baca21f7638d412b4ea8012` | fastbootd, 2026-11-29 |
 | `userdata` | OpenHarmony's data, moved there from `ohdata_a` (section 10.4) | | `move_data.sh`, 2026-11-29 |
 | `ohdata_a` | made empty at the first install; OpenHarmony's data until the move; the spare since | | fastbootd, 2026-11-28 |
@@ -527,7 +560,8 @@ The partitions with a hash were read back on the phone after they were written a
 these images (`ohcompat_a` in 328 pieces of 1 MiB). The images are kept outside the
 repository. Until section 10 the phone had a boot image of the first session on `boot_a`
 (46833664 bytes, `59674080…8d33b1`) and `vendor-bridge8-camera.img`
-(`f2451509…6d9a77`) on `ohvendor_a`.
+(`f2451509…6d9a77`) on `ohvendor_a`. From section 10 until 2026-11-30 it had
+`system-gpu.img` (`e8f417d7…fadbbc`) and `vendor-bridge11-layout.img` (`67385e77…6ae132`).
 
 How each was made, step by step:
 
@@ -535,7 +569,11 @@ How each was made, step by step:
   session (section 4.3; it had also set `GALLIUM_DRIVER=softpipe` for the render service
   in `/system/etc/init/graphic.cfg`) → `make_delta.py` → the one block of `graphic.cfg`
   put back to the build's own, written on the running phone with `dd` by hand →
-  `patch_image.py` with the GPU libraries.
+  `patch_image.py` with the GPU libraries (`system-gpu.img`) → `patch_image.py` with a
+  first pair of corrected Camera packages (`system-cam1.img`, `1aed88fd…a50d42`, 35 changed
+  blocks) → `patch_image.py` with the final pair and the rebuilt `libutils.z.so`
+  (`system-cam2.img`, 5942 changed blocks: this time the three files went into free blocks,
+  section 7).
 - vendor: `build-vendor.py` in one of its versions → changed by hand in the first session
   (section 4.4) →
   `vendor/build_vendor.py` → `patch_image.py` with the GPU libraries → `patch_image.py`
@@ -543,7 +581,11 @@ How each was made, step by step:
   `patch_image.py` with the composer of section 4.6 (`vendor-bridge6-plane-detach.img`,
   `692ff288…ab904f`) → `patch_image.py` with the camera layer of section 4.9, in two
   steps (`vendor-bridge7-camera.img`, then `vendor-bridge8-camera.img`) → `patch_image.py`
-  with the seven files of section 10.3 (`vendor-bridge11-layout.img`).
+  with the seven files of section 10.3 (`vendor-bridge11-layout.img`) → `patch_image.py`
+  with the six files of the encoder and the half turn (`vendor-bridge12-venc.img`,
+  `103f8fd2…140667`, 61 changed blocks: the camera driver and daemon, the encoder library,
+  `larry-camera-host.sh`, `larry-bridge.sh`, `ueventd.config`) → `patch_image.py` with
+  `larry-guard.sh` (`vendor-bridge13-guard.img`, 8 changed blocks).
 
 ### 4.8 How far the scripts alone get
 
@@ -569,23 +611,28 @@ writes.
 
 The comparison was made with the vendor image that was on the phone at that time
 (`vendor-bridge5-keep-powered.img`). The image on the phone now differs from that one in the
-composer library of section 4.6 and in the 17 entries of the camera layer, which was
-rebuilt and compared on its own (section 4.9).
+composer library of section 4.6, in the 17 entries of the camera layer, which was
+rebuilt and compared on its own (section 4.9), in the files of section 10.3 and in the
+files of 2026-11-30 (section 4.7). Of those last ones the encoder library and the camera
+driver were built again from this repository and compared (sections 4.9 and 4.10); the
+scripts and configuration files are the files of `vendor/stage/` and `camera/vendor/`.
+The system image differs in addition by the three files of section 4.3, steps 4 and 5.
 
 ### 4.9 The cameras
 
 A layer on top of the vendor image of section 4.4: the daemon that runs the phone's own
 Android camera library, OpenHarmony's driver library for it, their start scripts and
 configuration. [`../camera/README.md`](../camera/README.md) says how the parts fit together,
-what was checked on the phone and what is missing (video recording; the rotation of the
-stock Camera application's photos).
+which way up the pictures stand and why, what was checked on the phone and what is missing
+(nobody has looked at the camera since the changes of 2026-11-30).
 
 ```sh
 # 1. the Android side and two test programs, on the development host
 sh ports/larry/camera/build.sh larry_camd camprobe
 
 # 2. the driver library and the service-level test program, on the build machine
-OH_ROOT=OH_ROOT python3 ports/larry/camera/vdi/build_vdi.py
+#    (the driver compiles venc/larry_venc.c in: KERNEL_SRC for two headers of the video driver)
+OH_ROOT=OH_ROOT KERNEL_SRC=KERNEL_SRC python3 ports/larry/camera/vdi/build_vdi.py
 OH_ROOT=OH_ROOT python3 ports/larry/camera/tools/build_ohcam.py
 #    bring vdi/out/libcamera_host_vdi_impl_1.0.z.so to camera/out/ of the checkout of step 1
 
@@ -604,7 +651,10 @@ python3 common/tools/patch_image.py VENDOR.img VENDOR-camera.img WORK/camera-sta
 2. Both scripts repeat the compiler and linker flags the OpenHarmony build recorded for a
    library of its own (the camera host service; the camera framework's JS binding) and
    write under their own directory only. **Done as written** in the port's working
-   directory on the build machine; the copies here were not run.
+   directory on the build machine. `build_vdi.py` was run again from the copy here on
+   2026-11-30: its library equals the one on the phone except for the 16 bytes of the
+   build identifier, which covers the name of the directory it was built in.
+   `build_ohcam.py` was not run from here.
 3. `HC_GEN` is OpenHarmony's HDF configuration compiler, built from
    `drivers/hdf_core/framework/tools/hc-gen` of the tree. `stage.sh` also makes the image's
    `etc/init/hdf_devhost.cfg`: the bridge layer's file with the camera host added.
@@ -626,6 +676,12 @@ On the phone the layer went on in two steps with the loop of section 7:
 with the camera host last). No library of a running critical service is replaced, so
 nothing was frozen for the write.
 
+On 2026-11-30 the layer changed with the encoder and the half turn of the back camera's
+pictures (`vendor-bridge12-venc.img`, section 4.7): a new driver library and daemon, and
+`larry-camera-host.sh` with the line that names the cameras whose frames are turned. Those
+files went into the image from a stage made by hand; `stage.sh` gives the same files, and
+was not run again for it.
+
 Check after the boot, besides section 6 (the test programs are sent by hand, to
 `/data/local/tmp/camera`):
 
@@ -639,6 +695,38 @@ hdc -t SERIAL shell /data/local/tmp/camera/ohcam-test 0 2 1    # back camera: 2 
 `ohcam-test` prints numbers about the frames and the photo and keeps no picture. On the
 boot that was checked the daemon was started 12.8 s into the boot and had its two cameras
 at 18.9 s.
+
+### 4.10 The video encoder
+
+The phone's hardware H.264 encoder, used from its kernel driver: by the camera driver for
+the Camera application's recordings (it is compiled into the driver library of section
+4.9), and by a small library that OpenHarmony's codec service opens by name.
+[`../venc/README.md`](../venc/README.md) says why this build had no encoder, how the parts
+fit together, what was checked and what the limits are.
+
+```sh
+# on the development host
+OHOS_SDK=OHOS_NDK KERNEL_SRC=KERNEL_SRC OH_SRC=OH_ROOT sh ports/larry/venc/build.sh
+#   -> venc/out/libavcenc_ohos.z.so and four test tools
+sh ports/larry/vendor/stage-binaries.sh     # puts it into vendor/stage/lib64/passthrough/indirect/
+```
+
+The kernel source and the OpenHarmony tree are read for three interface headers, which are
+not copied into this repository. In the vendor image the library needs two more things,
+both in `vendor/stage/`: the rule in `etc/ueventd.config` and the lines in
+`bin/larry-bridge.sh` that give the encoder's device node to the camera host and to the
+group of the codec service.
+
+**Done as written** with the copy here on 2026-11-30: the library is the one in the image
+on the phone, byte for byte. Check after a boot (the tools are sent by
+`tools/push_test_tools.sh`):
+
+```sh
+hdc -t SERIAL shell 'ls -l /dev/video33'                                    # camera_host vcodec, rw-rw----
+hdc -t SERIAL shell /data/local/tmp/venc/oh-venc-test list                  # the encoders the codec service offers
+hdc -t SERIAL shell 'cd /data/local/tmp/venc && ./oh-venc-test buffer 1280 720 45 out.h264 -'
+#   45 pictures in, 45 access units out; the service's log names "larry-venc: hardware encoder"
+```
 
 ## 5. The first flash, through fastboot
 
@@ -770,6 +858,13 @@ sh ports/larry/tools/check_drivers.sh
    that exists keeps its mode, owner and label. A new file gets mode 0755 if the staged
    file is executable and 0644 otherwise, and a directory that is missing is created with
    the label of its parent. `STAGE_DIR` is laid out like the image.
+
+   Since 2026-11-30 a replaced file is written into free blocks under a temporary name
+   and takes the old file's name afterwards; the tool then checks that every block of the
+   old file still holds what it held, and gives no image if one does not. So the old file's
+   content stays where it was, and a phone that runs from the old image goes on reading
+   intact files while step 2 writes the new blocks beside them. Before that change a
+   replaced file was overwritten where it lay, which is what `--freeze` in step 2 is for.
 2. `sync_image.py` reads from the phone where the partition lies inside `super` (the
    mappings of `loop4` and `loop5`), and then:
    - the partition on the phone must hash to `OLD.img`, or nothing is written;
@@ -783,7 +878,9 @@ sh ports/larry/tools/check_drivers.sh
    write. It is for a write that replaces libraries a critical service has mapped: the
    service would crash on the changed pages, and five crashes of a critical service make
    init reboot the phone. The port froze `render_service` for the GPU libraries and
-   `composer_host` for the composer.
+   `composer_host` for the composer. With images from the `patch_image.py` of 2026-11-30
+   nothing was frozen, not even for `libutils.z.so`, which nearly every process has mapped:
+   the phone ran on for the half minute until its reboot, and came up.
 
    `OLD.img` has to be the very file that is on the phone. A rebuild from the same inputs
    will not do (section 4.8). Keep every image that has been on the phone.
@@ -795,6 +892,14 @@ sh ports/larry/tools/check_drivers.sh
    soon as the shell answers. `--hold` leaves it armed, for an image that may come up and
    then die; remove it within three minutes:
    `hdc -t SERIAL shell 'rm -f /data/larry-guard-armed /data/larry-guard-booted; sync'`.
+
+   The guard's way to the bootloader is `reboot bootloader`, a program of the system image
+   that needs that image's libraries. Since `vendor-bridge13-guard.img` it waits 20
+   seconds after that command and, if the phone is still up, calls
+   `/vendor/bin/larry-reset bootloader`, which needs the C library alone. That is for a
+   system image whose libraries are what broke: then neither `reboot` nor the hdc daemon
+   starts. A broken C library is beyond it, which is one reason that library is not
+   changed with nobody at the phone (section 9).
 4. Section 6.
 
 Status: **done as written** on 2026-11-29. Eight vendor images and one system image went onto
@@ -808,6 +913,16 @@ that died seconds later; it was ended from the host in one of the few seconds in
 shell answers during each round (`hdc shell /vendor/bin/larry-reset bootloader`). So with
 `--hold`, watch a new image for about 100 seconds before the file is removed: the critical
 services alive, and no `critical service crashed` in the kernel log.
+
+On 2026-11-30 two system and two vendor images went on the same way, in two reboots
+(section 4.7): 0.03 to 0.2 MiB of changed blocks for three of them and 23.2 MiB for
+`system-cam2.img`. Both boots came up, with the shell 30 seconds after the reboot command;
+the guard was armed with `--hold`, taken off by the host at 100 seconds, and did not have
+to act. Its second way to the bootloader was run as a dry test on the phone: a copy of
+the script with flag files of its own, the waits shortened and the two reboot commands
+replaced by lines that only report, in four cases (not armed; armed with no host; second
+boot; disarmed in time). `larry-reset bootloader` itself has been used from the shell
+(above); the guard calling it has not happened.
 What `reboot_oh.py` does when the phone comes back in
 the bootloader instead of booting, and the refusals of `sync_image.py` (the phone does not
 hold `OLD.img`, wrong image size, mapping not on `super`), were tested against a stand-in
@@ -901,7 +1016,7 @@ it does not go there itself; the key combination is not in the port's records) a
 In the order to try:
 
 1. The guard, if it was armed: the phone is in the bootloader by itself within three
-   minutes. It has not had to do this on the phone so far (section 7).
+   minutes (section 7: it did so three times, on test images of section 10.3).
 2. If there is a shell: write the previous image back with `sync_image.py`, with the two
    images swapped, and reboot. **Not run** on the phone in that direction; against the
    stand-in of section 7 it gave the old image back.
@@ -931,6 +1046,8 @@ Older images that have run on this phone, newest first:
 
 | System + vendor | What it is | Ran on the phone |
 |---|---|---|
+| `system-cam1.img` + `vendor-bridge12-venc.img` | video recording and the half turn; the Camera application's recording table still the stock one (a recording is marked "turn 270" where it needs 90), stock `libutils.z.so`, the guard without its second way | 2026-11-30, 00:40 to 01:03, one boot |
+| `system-gpu.img` + `vendor-bridge11-layout.img` | OpenHarmony only (section 10), cameras with preview and photos; no encoder, the stock Camera application | 2026-11-29, 19:46, to 2026-11-30, 00:40 |
 | `system-gpu.img` + `vendor-bridge5-keep-powered.img` | GPU, with the composer that never powers the panel down: screen off is backlight off only | 2026-11-29, 12:18 to 13:52, one boot |
 | `system-gpu.img` + `vendor-bridge4-gpu.img` | GPU, with the composer that powers the panel down and leaves its plane attached: after the first screen-off the glass stays black until a reboot | 2026-11-29, 02:56 to 12:18, two boots |
 | `system-llvmpipe.img` + `vendor-bridge3.img` | software rendering (llvmpipe), with the same composer | 2026-11-29, about ten minutes |
@@ -987,6 +1104,11 @@ tried.
   the LineageOS boot image of `BACKUP`, each time its fastbootd was needed, and the
   OpenHarmony boot image of section 4.2, whose kernel, ramdisk and mapping program are
   the ones that had been starting the phone all along, without the reporter around them.
+- **The C library of the system image is not changed with nobody at the phone.** Every
+  program needs it, the guard's last resort included (section 7). It is why the missing
+  system call of section 4.3, step 5, was worked around in the one library that could be
+  rebuilt and tested beside the running one, and not in the C library, where one change
+  would have covered every caller.
 - **The kernel does not suspend.** `larry-bridge.sh` takes the wake lock `larry_no_suspend`
   at boot and never releases it. Nothing has shown that this kernel resumes under
   OpenHarmony, and a phone that does not come back needs a hand. Screen off and on is

@@ -1,7 +1,9 @@
 #!/bin/sh
 # Send the test tools that check_drivers.sh and the per-area checks use to the phone
-# (/data/local/tmp/<area>/).  They are built by ../build-ndk.sh and, for larry-btohtest,
-# ../bt/ohtest/build_ohtest.py; what has not been built is reported and skipped.
+# (/data/local/tmp/<area>/).  They are built by ../build-ndk.sh, ../venc/build.sh and, for
+# larry-btohtest, ../bt/ohtest/build_ohtest.py; rmtest comes from the machine with the
+# OpenHarmony build (../system/c_utils/build_utils.py writes it to work/ there).  What has
+# not been built is reported and skipped.
 #   SERIAL=<serial> push_test_tools.sh          (HDC: path of hdc, default "hdc")
 cd "$(dirname "$0")/.."
 HDC=${HDC:-hdc}
@@ -19,6 +21,13 @@ send misc/out/tap                    misc    755
 send tools/out/fbpaint               tools   755
 send tools/out/fbstat                tools   755
 send tools/out/jpgstat               tools   755
+send tools/out/fbglyph               tools   755
+send venc/out/venc-probe             venc    755
+send venc/out/avcenc-test            venc    755
+send venc/out/oh-venc-test           venc    755
+send venc/out/mp4stat                venc    755
+send system/c_utils/work/rmtest      cutils  755
+send system/c_utils/out/faccprobe    cutils  755
 send tools/tp_picture.sh             tools   755
 send tools/panel_cycle.sh            tools   755
 send bt/ohtest/out/larry-btohtest    bt      755

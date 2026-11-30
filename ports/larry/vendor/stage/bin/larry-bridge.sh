@@ -29,6 +29,10 @@
 # socket (lib64/libcamera_host_vdi_impl_1.0.z.so) and waits for it at boot
 # (larry-camera-host.sh).  Only in a vendor image that has the camera files (../camera).
 #
+# Video encoder: the kernel's driver is the phone's own; all it needs from here is the
+# right owner on its device node.  The camera driver and lib64/passthrough/indirect/
+# libavcenc_ohos.z.so (../venc) do the encoding.
+#
 # Product settings for applications: an application sees next to nothing of /vendor/etc,
 # but it does see /sys_prod, the product layer of OpenHarmony's configuration search --
 # an empty directory of the system image on this phone.  The vendor image's sys_prod
@@ -166,6 +170,16 @@ done
 for n in /dev/btpower /dev/ttyHS0; do
     if [ -e $n ]; then chown 3021:3021 $n; chmod 0660 $n; else log "no $n: Bluetooth will not switch on"; fi
 done
+
+# Video encoder.  The camera driver host (uid 3028) encodes recordings on it, the codec
+# service (group vcodec, 3073) everything else that asks OpenHarmony for H.264.
+# etc/ueventd.config says so too; the system image's rule for /dev/video* comes first there.
+if [ -e /dev/video33 ]; then
+    chown 3028:3073 /dev/video33
+    chmod 0660 /dev/video33
+else
+    log "no /dev/video33: no video encoder, recordings will have no picture"
+fi
 
 # Sensors.  They hang off the audio DSP ("sensor core"), which configures them from files
 # that an Android daemon, sscrpcd, serves to it.  Without it the DSP lists no sensors at

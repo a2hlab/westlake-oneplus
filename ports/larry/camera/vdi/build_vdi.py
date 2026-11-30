@@ -10,10 +10,15 @@ directories, flags and the libraries to link come from the ninja file of the cam
 service, which uses the same headers.  Everything is written under this script's directory
 (obj/, out/).  Same method as ../../sensors/build_oh.py.
 
-Sources: every .cpp next to this script, and ../client/camd_client.c (the daemon's
-protocol, shared with the test program); headers from ../proto and ../client.
+Sources: every .cpp next to this script, ../client/camd_client.c (the daemon's protocol,
+shared with the test program) and ../../venc/larry_venc.c (the phone's hardware H.264
+encoder, for video streams that a recorder wants encoded); headers from ../proto, ../client
+and ../../venc.  larry_venc.c needs two headers of the phone's kernel, which are not copied
+here: $KERNEL_SRC/techpack/video/include/uapi/vidc/media/msm_vidc_utils.h and
+msm_media_info.h.
 
-usage (on the host that built the OH tree): OH_ROOT=/path/to/oh/src python3 build_vdi.py
+usage (on the host that built the OH tree):
+    OH_ROOT=/path/to/oh/src KERNEL_SRC=/path/to/the/phone's/kernel/source python3 build_vdi.py
 """
 import os, re, shlex, subprocess, sys
 from pathlib import Path
@@ -21,6 +26,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TREE = Path(os.environ.get('OH_ROOT') or sys.exit('OH_ROOT is not set: the OpenHarmony source tree whose out/fajita holds the finished build'))
 OUT = TREE / 'out/fajita'
+KERNEL = Path(os.environ.get('KERNEL_SRC') or sys.exit("KERNEL_SRC is not set: the source tree of the phone's kernel"))
+VIDC = KERNEL / 'techpack/video/include/uapi/vidc'
+VENC = HERE.parent.parent / 'venc'
 CLANG = '../../prebuilts/clang/ohos/linux-x86_64/llvm/bin/'
 RT = '../../prebuilts/clang/ohos/linux-x86_64/llvm/lib/clang/15.0.4/lib/aarch64-linux-ohos/'
 MUSL = 'obj/third_party/musl/usr/lib/aarch64-linux-ohos/'
@@ -52,7 +60,8 @@ def compile_one(v, source, obj):
     obj.parent.mkdir(parents=True, exist_ok=True)
     cxx = source.suffix == '.cpp'
     cmd = ([CLANG + ('clang++' if cxx else 'clang')] + shlex.split(v['defines']) + shlex.split(v['include_dirs']) +
-           ['-I' + str(HERE.parent / 'proto'), '-I' + str(HERE.parent / 'client'), '-I' + str(HERE)] +
+           ['-I' + str(HERE.parent / 'proto'), '-I' + str(HERE.parent / 'client'), '-I' + str(HERE), '-I' + str(VENC),
+            '-I' + str(VIDC)] +
            flags(v['cflags']) + flags(v['cflags_cc'] if cxx else v.get('cflags_c', '')) +
            ['-Wall', '-Wextra', '-Wno-unused-parameter', '-c', str(source), '-o', str(obj)])
     if subprocess.run(cmd, cwd=OUT).returncode:
@@ -64,7 +73,9 @@ def link_inputs(v):
 
 def main():
     v = ninja_vars(NINJA)
-    sources = sorted(HERE.glob('*.cpp')) + [HERE.parent / 'client/camd_client.c']
+    if not (VIDC / 'media/msm_vidc_utils.h').is_file():
+        raise SystemExit('no media/msm_vidc_utils.h under ' + str(VIDC))
+    sources = sorted(HERE.glob('*.cpp')) + [HERE.parent / 'client/camd_client.c', VENC / 'larry_venc.c']
     objs = []
     for s in sources:
         obj = HERE / 'obj' / (s.stem + '.o')

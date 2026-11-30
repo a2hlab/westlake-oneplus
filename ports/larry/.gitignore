@@ -22,3 +22,5 @@ __pycache__/
 # camera/build.sh and camera/stage.sh: what the builds need (docs/BINARIES.md) and the laid-out trees
 /camera/deps/
 /camera/stage*/
+# system/c_utils/build_utils.py with WORK left at its default
+/system/c_utils/work/
