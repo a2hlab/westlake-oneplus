@@ -30,6 +30,14 @@ else
   echo "no router at $R"
 fi
 
+# Every installed app's runtime gets the framework the Play hosts have (a restage renews only theirs); nothing
+# changes when they already match.
+if [ -x "$I/westlake_installd" ] && ! pidof westlake_installd > /dev/null; then
+  # Bounded: a helper from before --refresh would take the flag for its requests directory and never return.
+  timeout 300 "$I/westlake_installd" --refresh > /dev/null 2>&1 < /dev/null
+  echo "apps' framework refreshed (rc=$?)"
+fi
+
 # Westlake's installer helper: apps the Play Store installs become apps on the home screen (westlake_installd).
 if [ -x "$I/westlake_installd" ] && ! pidof westlake_installd > /dev/null; then
   nohup "$I/westlake_installd" > /dev/null 2>&1 < /dev/null &
