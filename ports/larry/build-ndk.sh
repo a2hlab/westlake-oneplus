@@ -41,6 +41,8 @@ QRTR="-include bridge/qcom-daemons/shim.h -I$Q/qrtr/lib -I$Q/qrtr/src -fmacro-pr
 QRTR_SRC="$Q/qrtr/lib/qrtr.c $Q/qrtr/lib/qmi.c $Q/qrtr/lib/logging.c"
 mkdir -p vendor/out telephony/out sensors/out tools/out audio/out
 cc -Wextra -o vendor/out/larry-touchd vendor/src/larry-touchd.c
+cc -Wextra -Iplatform -o vendor/out/larry-lp vendor/src/larry-lp.c
+cc -Wextra -o vendor/out/larry-reset vendor/src/larry-reset.c
 cc -o telephony/out/at-probe telephony/at-probe.c
 cc $QRTR -o telephony/out/qmi-probe telephony/qmi-probe.c $QRTR_SRC
 cc $QRTR -o sensors/out/ssc-probe sensors/ssc-probe.c $QRTR_SRC -lm

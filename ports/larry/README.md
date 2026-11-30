@@ -1,13 +1,15 @@
 # OpenHarmony 7.0 on the OnePlus Nord N30 5G (`larry`)
 
 OpenHarmony 7.0.0.38 runs on one OnePlus Nord N30 5G (model CPH2513, SoC SM6375), on the
-phone's own 5.4 kernel, installed beside LineageOS. The hardware is driven by the phone's
-own vendor kernel modules and firmware, used where LineageOS keeps them. This page is the
+phone's own 5.4 kernel. It was installed beside LineageOS; since the evening of 2026-11-29
+it is the only system on the phone: Android's system partitions, its data and its boot
+images are gone. The hardware is driven by the phone's own vendor kernel modules and
+firmware, used from the driver partitions where LineageOS kept them. This page is the
 state on 2026-11-29.
 
 | Page | What it is |
 |---|---|
-| [`docs/FLASHING.md`](docs/FLASHING.md) | the whole procedure, from an unlocked phone on LineageOS to the images below, with the ways back. It is the record of one phone written as a procedure: nobody has repeated it from start to end |
+| [`docs/FLASHING.md`](docs/FLASHING.md) | the whole procedure, from an unlocked phone on LineageOS to the images below, with the ways back, and the last step that takes Android off the phone (section 10). It is the record of one phone written as a procedure: nobody has repeated it from start to end |
 | [`docs/BINARIES.md`](docs/BINARIES.md) | every binary the port puts on the phone: its source, the script that builds it, what was rebuilt and compared |
 | [`docs/notes/gpu.md`](docs/notes/gpu.md) | working notes of the GPU part: decisions, the 27 Mesa patches, defects found, tests |
 | [`camera/README.md`](camera/README.md) | the cameras: how the phone's own camera library is run for OpenHarmony, the build, the checks, what is missing |
@@ -72,7 +74,8 @@ that report; the owner has not tried them since.
 | Kernel suspend | held off for good by a wake lock (known issues, table 2) |
 | Browser sample | `ohos.samples.browser1` does not start (the desktop process logs `startFail=1`); not looked into |
 | SELinux | permissive, with OpenHarmony's policy loaded; nothing was tried in enforcing mode |
-| Slot A | never marked "successful": a reboot that does not go through the bootloader costs one of seven tries ([`docs/FLASHING.md`](docs/FLASHING.md#8-ways-back)) |
+| Boot slots | neither slot is marked "successful", and both hold the OpenHarmony boot image. The try counter of slot A has stood at seven through every plain reboot since slot B lost its flag, for a reason nobody here knows; if it ever runs out, `fastboot set_active a` from a computer brings the slot back. Slot B was never booted ([`docs/FLASHING.md`](docs/FLASHING.md#8-ways-back)) |
+| Wi-Fi on the new layout | the radio is up and scans both bands, but the one network the phone knows was off the air when the layout was changed, so no connection has been made since |
 | Updates | no update mechanism. Images are changed with development tools only |
 | Westlake | launching an Android app through Westlake has not been tried on this phone |
 
@@ -230,21 +233,24 @@ chroot.
 
 | Partition | Image | SHA-256 |
 |---|---|---|
-| `boot_a` | a boot image of the first session: the kernel with both patches, and a first stage whose source is not in this repository ([`docs/FLASHING.md`](docs/FLASHING.md#42-the-boot-image)) | `59674080fdb9e1beab3477a77dce441259c43ccbe8b371c28aceafb8588d33b1` |
+| `boot_a`, `boot_b` | `boot-oh7-larry.img` as `platform/build-boot.py` makes it: the kernel with both patches, OpenHarmony's ramdisk, the plain first stage ([`docs/FLASHING.md`](docs/FLASHING.md#42-the-boot-image)) | `fe0cf41f05cd5680004fde1ed7dcc1222068982e9f59eb46a1b9fcf83c4bf047` |
 | `ohroot_a` | `system-gpu.img`: the build's system image, adapted, with developer mode and the GPU libraries | `e8f417d7c6b90525dcd0e17f43f61a89b57ed1d937104e9f76fc55e942fadbbc` |
-| `ohvendor_a` | `vendor-bridge8-camera.img`: the bridge layer, the GPU libraries, the composer with the fix of known issue 1, the cameras | `f245150912c6fd493d4e5c8a9c7c02a1b764428817f6c825293ea8bd1d6d9a77` |
-| `ohdata_a` | OpenHarmony's data | |
+| `ohvendor_a` | `vendor-bridge11-layout.img`: the bridge layer, the GPU libraries, the composer with the fix of known issue 1, the cameras, and `/data` on the phone's data partition | `67385e77a6dd85c39de00e430d4aa92c4b67fd774e5039f73f5609f87a6ae132` |
+| `ohcompat_a` | `compat.img`: the C library, linker and native libraries of the phone's Android build, for its driver programs to run on (328 MiB) | `39f7abc3ebc578b027b28ec541e23206ec2811011baca21f7638d412b4ea8012` |
+| `userdata` | OpenHarmony's data (104 GiB) | |
+| `ohdata_a` | the spare for `/data`: the data as they were when they moved to `userdata` | |
 
-`ohroot_a` and `ohvendor_a` were read back from the phone on 2026-11-29 and hash to these
-images (`ohvendor_a` by `sync_image.py`, right after it had written the camera image). The boot image was flashed on 2026-11-28 and has not been read back since. The
-images themselves are kept outside the repository, which holds text only. They are not
-exactly what the scripts here produce:
+The partitions with a hash were read back on the phone after they were written, on
+2026-11-29, and hash to these images. The images themselves are kept outside the
+repository, which holds text only. They are not exactly what the scripts here produce:
 [`docs/FLASHING.md`](docs/FLASHING.md#48-how-far-the-scripts-alone-get) lists the
 differences.
 
-All of LineageOS is still on the phone. Its partitions in `super`, its firmware partitions
-and `persist` are what the port's drivers run from, read-only
-([`docs/BINARIES.md`](docs/BINARIES.md), section 5).
+What is left of Android on the phone: its driver partitions in `super` (`vendor_a`, `odm_a`,
+`vendor_dlkm_a`), its firmware partitions and `persist`, which are what the port's drivers
+run from, read-only ([`docs/BINARIES.md`](docs/BINARIES.md), section 5), and the compat
+image. `system_a`, `system_ext_a` and `product_a` are deleted and Android's data are
+erased ([`docs/FLASHING.md`](docs/FLASHING.md#10-openharmony-only-android-off-the-phone)).
 
 ## Layout of this directory
 
@@ -254,14 +260,15 @@ and `persist` are what the port's drivers run from, read-only
 | [`capture-recovery.py`](capture-recovery.py) | saves the OS partitions under LineageOS before anything is flashed |
 | [`build-probe.py`](build-probe.py), [`probe-init.c`](probe-init.c) | the first session's early probe: a boot image that runs from RAM and only reports over USB |
 | [`kernel/`](kernel) | the two patches to the phone's kernel |
-| [`platform/`](platform) | first stage of the boot, the scripts for the boot, system and base vendor image, the first flash, the patches `0001` to `0008` (display composer and buffer allocator, Mesa's software path, power manager), the composer build |
+| [`platform/`](platform) | first stage of the boot, the scripts for the boot, system and base vendor image, the first flash, the patches `0001` to `0008` (display composer and buffer allocator, Mesa's software path, power manager), the composer build, and `oh_only.py`, the two flashing sessions that take Android off the phone |
 | [`devmode/`](devmode) | developer mode in the system image, and flashing a small image through fastbootd |
-| [`vendor/`](vendor) | the bridge layer of the vendor image: `stage/` (boot scripts and configurations as they lie in the image), `src/larry-touchd.c`, `build_vendor.py` |
+| [`vendor/`](vendor) | the bridge layer of the vendor image: `stage/` (boot scripts and configurations as they lie in the image), `src/` (`larry-touchd.c`, and `larry-lp.c` and `larry-reset.c` of the OpenHarmony-only layout), `build_vendor.py` |
+| [`compat/`](compat) | `build_compat.sh`: the extract of Android's system partition that the phone's driver programs run on once Android is gone |
 | [`bridge/qcom-daemons/`](bridge/qcom-daemons) | the N30 parts of the modem helpers (`pd-mapper`, `rmtfs`, `tqftpserv`) and the Wi-Fi firmware helper `larry-wlfw` |
 | [`audio/`](audio), [`bt/`](bt), [`gnss/`](gnss), [`sensors/`](sensors), [`misc/`](misc), [`telephony/`](telephony) | per hardware area: the adapter between OpenHarmony's driver interface and the phone's driver, its build script, probes and tests. `misc/` has the vibrator and the clock; `telephony/` has two probes and nothing else |
 | [`gpu/`](gpu) | the Mesa build script, the 27 patches, the scripts that put the libraries into the images, tests |
 | [`camera/`](camera) | the cameras: the daemon that runs the phone's Android camera library, OpenHarmony's driver library for it, the start scripts and configuration for the vendor image, test programs; its own [`README.md`](camera/README.md) |
-| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`), and two tools that give numbers about a picture without taking it off the phone (`fbstat.c`: what the panel is being sent; `jpgstat.c`: a JPEG file) |
+| [`tools/`](tools) | host tools for the loop without hands (`sync_image.py`, `reboot_oh.py`, `check_drivers.sh`), `move_data.sh` for the move of `/data` to the phone's data partition, the backup of the device-unique partitions, the partition table reader, the slot flag calculation, frame-rate and screen-dump tools, the picture check of known issue 1 (`fbpaint.c`, `panel_cycle.sh`, `tp_picture.sh`, `tp_picture.py`), and two tools that give numbers about a picture without taking it off the phone (`fbstat.c`: what the panel is being sent; `jpgstat.c`: a JPEG file) |
 | [`build-ndk.sh`](build-ndk.sh) | builds everything that needs only an OpenHarmony NDK |
 | `platform/peripherals/` | candidates from a parallel session, not boot-tested, not part of this commit |
 
@@ -274,9 +281,9 @@ screen by its visible text).
 Spelled out in [`docs/FLASHING.md`](docs/FLASHING.md#9-limits-that-were-kept-and-why):
 
 - the modem's storage partitions, the OPLUS copies of them and `persist` are never written;
-- the partition table of the boot storage unit is not written, which is why slot A is not
+- the partition table of the boot storage unit is not written, which is why no slot is
   marked successful;
-- a boot image is not flashed with nobody at the phone;
+- a new kernel or first stage is not flashed with nobody at the phone;
 - the kernel does not suspend.
 
 ## History
@@ -298,3 +305,8 @@ Spelled out in [`docs/FLASHING.md`](docs/FLASHING.md#9-limits-that-were-kept-and
   pictures from it; the user's storage is mounted without `hmdfs`, which the media library
   had been waiting for; SenseTime's face libraries are left out at the owner's request.
   Preview and photos work in the stock Camera application, video recording does not.
+- 2026-11-29, evening: Android off the phone, at the owner's "flash the entire phone with
+  oh 7.0, no android". Both boot slots get the OpenHarmony boot image, now the one the
+  scripts here build; a 328 MiB extract of Android's system partition replaces it for the
+  driver programs; OpenHarmony's data move to the phone's data partition; Android's
+  system partitions are deleted and its data erased.

@@ -13,10 +13,12 @@ The hashes are the first 12 hex digits of the SHA-256 of the file inside the ven
 Those of sections 1 and 2 are from `vendor-bridge6-plane-detach.img` (SHA-256
 `692ff288…ab904f`; images are kept outside the repository): all but the composer's were
 read from the image before it (`vendor-bridge5-keep-powered.img`, `4cfb90be…1bb266`), from
-which that one was made by replacing the composer library alone. The image on the phone
-now, `vendor-bridge8-camera.img` (`f2451509…6d9a77`), is that image with the camera layer
-of section 7: 17 entries differ, and none of them is a file of the tables in sections 1
-to 3.
+which that one was made by replacing the composer library alone.
+`vendor-bridge8-camera.img` (`f2451509…6d9a77`) is that image with the camera layer of
+section 7: 17 entries differ, and none of them is a file of the tables in sections 1 to 3.
+The image on the phone now, `vendor-bridge11-layout.img` (`67385e77…6ae132`), adds the
+seven files of [`FLASHING.md`](FLASHING.md), section 10.3: two of them are binaries,
+`larry-lp` and `larry-reset` in the table of section 1, with the hashes of that image.
 
 **Rebuilt: identical** means: built on 2026-11-29 from a copy of this directory with the
 scripts as committed (OpenHarmony native SDK 26.0.0.105, API 26, clang 15.0.4, on macOS)
@@ -55,6 +57,8 @@ of the same layer are text and are in `vendor/stage/` already.
 | `/vendor/bin/larry-wlfw` | 33016 | `dd5d45f5a38e` | `bridge/qcom-daemons/wlfw/larry-wlfw.c`, `$ATH10K_SRC/qmi_wlfw_v01.c` | same | identical |
 | `/vendor/bin/qrtr-lookup` | 18664 | `25178b46662d` | `$QCOM_SRC/qrtr/src/lookup.c` | same | identical |
 | `/vendor/bin/larry-touchd` | 16992 | `12b57792ac98` | `vendor/src/larry-touchd.c` | `build-ndk.sh` | identical |
+| `/vendor/bin/larry-lp` | 17744 | `b5ef1a1811ce` | `vendor/src/larry-lp.c`, `platform/metadata_format.h` | `build-ndk.sh` | identical |
+| `/vendor/bin/larry-reset` | 14296 | `58c77778ec98` | `vendor/src/larry-reset.c` | `build-ndk.sh` | identical |
 | `/vendor/bin/larry-clock` | 11504 | `8d5691193437` | `misc/timekeep/larry_clock.c` | `misc/build_ndk.sh` | identical |
 | `/vendor/bin/loc-probe` | 17160 | `46e364dcba1c` | `gnss/loc-probe.c` | `gnss/build.sh` | identical |
 | `/vendor/bin/ssc-probe` | 20000 | `1e94272453a9` | `sensors/ssc-probe.c` | `build-ndk.sh` | identical |
@@ -190,9 +194,10 @@ are identical to the ones used on the phone.
 
 ## 5. The phone's own files, used where they are
 
-Nothing of the stock system is copied into an image or into this repository.
-`vendor/stage/bin/larry-mounts.sh` mounts the phone's Android partitions read-only at boot,
-and the drivers, firmware and Android libraries are used from there:
+Nothing of the stock system is copied into this repository, and nothing of it into the
+system or vendor image. `vendor/stage/bin/larry-mounts.sh` mounts the phone's own
+partitions read-only at boot, and the drivers, firmware and Android libraries are used
+from there:
 
 | Mounted at | Partition | Used for |
 |---|---|---|
@@ -202,12 +207,19 @@ and the drivers, firmware and Android libraries are used from there:
 | `/vendor/android/vendor/bt_firmware` | `bluetooth_a` | Bluetooth firmware |
 | `/vendor/android/vendor/dsp` | `dsp_a` | DSP-side libraries |
 | `/vendor/android/odm` | `odm_a` (in `super`) | board firmware and configuration |
-| `/vendor/android/system` | `system_a` (in `super`) | Android's C library and linker for the Android daemons that are run |
+| `/vendor/android/system` | `ohcompat_a` (in `super`); `system_a` on a phone that still has Android | Android's C library, linker and native libraries for the Android daemons that are run |
 | `/vendor/android/firmware` | a memory file system of links | the one firmware search path given to the kernel |
 
-The script holds the byte ranges of the four `super` partitions as numbers. They are those
-of the phone the port was made on; `tools/lp_extents.py` prints them from a copy of the
+The script finds the four `super` partitions by name, through `/vendor/bin/larry-lp`
+(until `vendor-bridge8` it held their byte ranges as numbers, those of the phone the port
+was made on). `tools/lp_extents.py` prints the same table on the host from a copy of the
 start of `super` (see [`FLASHING.md`](FLASHING.md)).
+
+`ohcompat_a` is the one place where files of the stock system are copied: the compat image
+is an extract of the phone's own `system_a`, 1726 files in 328 MiB, made by
+[`compat/build_compat.sh`](../compat/build_compat.sh) for the step that takes Android off
+the phone (`FLASHING.md`, section 10.2). It is built from the phone's partition, by its
+owner, and is not in this repository.
 
 ## 6. Left out of the repository
 

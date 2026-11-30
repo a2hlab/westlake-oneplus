@@ -1,13 +1,15 @@
 #!/system/bin/sh
-# android-root: make the phone's own Android system partition usable as a chroot, so that
-# a closed Android vendor daemon can run under OpenHarmony.  Nothing is copied or changed
-# in the Android partitions (they are mounted read-only by larry-mounts.sh); the pieces an
-# Android process expects are mounted over the empty directories of the system partition:
+# android-root: make a root directory in which the phone's closed Android vendor programs
+# (sensor daemon, camera library) can run under OpenHarmony.  Its base is the compat
+# partition: Android's C library, linker and native libraries, with Android's empty root
+# directories (larry-mounts.sh mounts it read-only on /vendor/android/system).  Nothing is
+# copied or changed in any partition; the pieces an Android process expects are mounted
+# over those empty directories:
 #
 #   /vendor /odm            the phone's vendor and odm partitions
 #   /dev /proc /sys         the running system's
 #   /apex/com.android.runtime   bionic: Android mounts it from an APEX; the same linker and
-#                           C library are in the system partition as "bootstrap" copies
+#                           C library are under /system as "bootstrap" copies
 #   /mnt/vendor/persist     only sensors/: a writable COPY in /data (the real persist
 #                           partition is the factory calibration and is never written)
 #   /data                   a small tmpfs
@@ -21,7 +23,7 @@ COPY=/data/vendor/larry/persist
 mounted() { grep -q " $1 " /proc/mounts; }
 
 up() {
-    [ -d $R/system/bin ] || { echo "no Android system partition at $R"; return 1; }
+    [ -d $R/system/bin ] || { echo "no compat partition at $R"; return 1; }
     mounted $R/vendor || mount -o rbind $A/vendor $R/vendor || return 1
     mounted $R/odm || mount -o bind $A/odm $R/odm || return 1
     mounted $R/dev || mount -o rbind /dev $R/dev || return 1

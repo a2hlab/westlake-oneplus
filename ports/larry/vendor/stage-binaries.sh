@@ -28,6 +28,8 @@ put bridge/qcom-daemons/out/tqftpserv    bin
 put bridge/qcom-daemons/out/larry-wlfw   bin
 put bridge/qcom-daemons/out/qrtr-lookup  bin
 put vendor/out/larry-touchd              bin
+put vendor/out/larry-lp                  bin
+put vendor/out/larry-reset               bin
 put misc/out/larry-clock                 bin
 put gnss/out/loc-probe                   bin
 put sensors/out/ssc-probe                bin
