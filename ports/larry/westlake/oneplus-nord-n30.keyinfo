@@ -1,0 +1,23 @@
+# OnePlus Nord N30 5G (CPH2513, code name OP5958L1, "larry"), as Westlake presents it on OpenHarmony 7.0.
+# Facts read from the phone 2026-11-30: model CPH2513 (OH const.product.model and the box), device and name
+# OP5958L1, board and platform holi, SoC Qualcomm SM6375 (its vendor build.prop), first API level 31.
+# The Android release and build are Westlake's own framework's (AOSP 15, API 35), as on the OnePlus 6.
+brand=OnePlus
+manufacturer=OnePlus
+model=CPH2513
+device=OP5958L1
+name=OP5958L1
+board=holi
+platform=holi
+hardware=qcom
+soc_manufacturer=Qualcomm
+soc_model=SM6375
+android_release=15
+android_sdk=35
+build_id=AP3A.240905.015.A2
+build_incremental=20261130
+build_type=user
+build_tags=release-keys
+build_date_utc=1796018400
+security_patch=2024-09-05
+first_api_level=31
