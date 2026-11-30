@@ -4,13 +4,17 @@
   patch_image.py BASE.img OUT.img STAGE_DIR [LABEL_FOR_NEW_FILES]
 
 STAGE_DIR is laid out as the image's root.  A file that exists in the image is replaced
-and keeps its mode, owner, group and SELinux label; a new file gets 0644 root:root and the
-given label (default u:object_r:system_lib_file:s0), and its directory must exist.  The
+and keeps its mode, owner, group and SELinux label.  A new file gets root:root, mode 0755
+if the staged file is executable and 0644 otherwise, and the given label (default
+u:object_r:system_lib_file:s0).  The label can also be given per directory, as
+"bin/=u:object_r:vendor_bin_file:s0,lib64/=u:object_r:vendor_lib_file:s0": the longest
+prefix that matches the file's path wins, and a path that matches none is an error.  A
+directory that is missing is created (0755 root:root) with the label of its parent.  The
 result is checked with e2fsck and every file is read back and compared.
 
 Needs debugfs and e2fsck (e2fsprogs) on PATH; on macOS run it in a Linux container.
 """
-import re, shutil, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
 def debugfs(img, request):
@@ -22,13 +26,43 @@ def main():
         raise SystemExit(__doc__)
     base, out, stage = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
     new_label = sys.argv[4] if len(sys.argv) == 5 else 'u:object_r:system_lib_file:s0'
+    by_prefix = dict(pair.split('=', 1) for pair in new_label.split(',')) if '=' in new_label else None
+
+    def label_for(rel):
+        if by_prefix is None:
+            return new_label
+        hits = [prefix for prefix in by_prefix if rel.startswith(prefix)]
+        if not hits:
+            raise SystemExit('no label given for a new file at /' + rel)
+        return by_prefix[max(hits, key=len)]
     files = sorted(p for p in stage.rglob('*') if p.is_file() and not p.is_symlink())
     if not files:
         raise SystemExit('nothing staged in %s' % stage)
     shutil.copyfile(base, out)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        cmds, plan = [], []
+        cmds, plan, made = [], [], set()
+
+        def need_dir(path):     # path like /lib64/android-camera; returns nothing, queues a mkdir
+            if path in ('', '/') or path in made or 'Type: directory' in debugfs(out, 'stat ' + path):
+                return
+            parent = path.rsplit('/', 1)[0] or '/'
+            need_dir(parent)
+            parent_label = tmp / ('dirlabel-%d' % len(made))
+            if parent in made:      # a directory made just now: same label as it will get
+                parent_label.write_bytes(made_labels[parent])
+            else:
+                subprocess.run(['debugfs', '-R', 'ea_get -f %s %s security.selinux' % (parent_label, parent), str(out)],
+                               capture_output=True, text=True)
+                if not parent_label.exists() or not parent_label.read_bytes():
+                    raise SystemExit('no SELinux label on ' + parent)
+            made_labels[path] = parent_label.read_bytes()
+            made.add(path)
+            cmds.extend(['mkdir ' + path, 'sif %s mode 040755' % path, 'sif %s uid 0' % path, 'sif %s gid 0' % path,
+                         'ea_set -f %s %s security.selinux' % (parent_label, path)])
+            dirs.append(path)
+
+        made_labels, dirs = {}, []
         for i, f in enumerate(files):
             rel = f.relative_to(stage).as_posix()
             st = debugfs(out, 'stat /' + rel)
@@ -46,11 +80,9 @@ def main():
                 cmds.append('rm /' + rel)
                 what = 'replaced'
             else:
-                parent = '/' + rel.rsplit('/', 1)[0] if '/' in rel else '/'
-                if 'Type: directory' not in debugfs(out, 'stat ' + parent):
-                    raise SystemExit('directory missing in the image: ' + parent)
-                mode, uid, gid = 0o644, 0, 0
-                label_file.write_bytes(new_label.encode() + b'\0')
+                need_dir('/' + rel.rsplit('/', 1)[0] if '/' in rel else '/')
+                mode, uid, gid = (0o755 if f.stat().st_mode & 0o111 else 0o644), 0, 0     # the bits: root may run anything
+                label_file.write_bytes(label_for(rel).encode() + b'\0')
                 what = 'new'
             cmds += ['write %s /%s' % (f, rel), 'sif /%s mode 0%o' % (rel, 0o100000 | mode), 'sif /%s uid %d' % (rel, uid),
                      'sif /%s gid %d' % (rel, gid), 'ea_set -f %s /%s security.selinux' % (label_file, rel)]
@@ -67,6 +99,11 @@ def main():
         if fsck.returncode != 0:
             out.unlink()
             raise SystemExit('e2fsck failed:\n' + fsck.stdout + fsck.stderr)
+        for path in dirs:
+            if 'Type: directory' not in debugfs(out, 'stat ' + path):
+                out.unlink()
+                raise SystemExit('directory not created: ' + path)
+            print('%-8s %-52s %9s  040755 0:0 %s' % ('new dir', path.lstrip('/') + '/', '', made_labels[path].rstrip(b'\0').decode()))
         for rel, f, what, mode, uid, gid, label in plan:
             back = tmp / 'back'
             debugfs(out, 'dump /%s %s' % (rel, back))

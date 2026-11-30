@@ -17,6 +17,8 @@ send misc/out/as-token               misc    755
 send misc/out/vibtest                misc    755
 send misc/out/tap                    misc    755
 send tools/out/fbpaint               tools   755
+send tools/out/fbstat                tools   755
+send tools/out/jpgstat               tools   755
 send tools/tp_picture.sh             tools   755
 send tools/panel_cycle.sh            tools   755
 send bt/ohtest/out/larry-btohtest    bt      755

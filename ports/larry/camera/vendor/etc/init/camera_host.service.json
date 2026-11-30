@@ -1,0 +1,7 @@
+{
+    "name": "camera_host",
+    "path": ["/system/bin/sh", "/vendor/bin/larry-camera-host.sh", "-i", "9", "-n", "camera_host"],
+    "uid": "camera_host",
+    "gid": ["camera_host", "uhdf_driver", "vendor_mpp_driver"],
+    "secon": "u:r:camera_host:s0"
+}

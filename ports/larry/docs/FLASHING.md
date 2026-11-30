@@ -38,9 +38,10 @@ the script here does, and each place says what was compared.
 | 4.4 vendor image | base script: an earlier version made the first install's image, the one here was not run; bridge layer, GPU and panel files: done as written; the buffer library: done by hand |
 | 4.5 Mesa for the GPU | done as written in the port's working directory; the copy here was not re-run |
 | 4.6 display composer | done as written with the copy here, on the build machine |
+| 4.9 cameras | the builds: done as written in the port's working directory, not re-run from the copy here; the layout and the image: done as written with the copies here (2026-11-29) |
 | 5 first flash through fastboot | done as written with the first image set (2026-11-28), which booted but did not get as far as a picture; with the final images: not run |
 | 6 first boot | described from the logs of the boots that were observed |
-| 7 the loop for every later change | done as written, seven images in one day; of the copies here, the sync tool and the check ran on the phone, the reboot tool did not; the guard never had to act |
+| 7 the loop for every later change | done as written, nine images in one day; of the copies here, the sync tool and the check ran on the phone, the reboot tool did not; the guard never had to act |
 | 8 ways back | `set_active a`: done on every reboot; LineageOS boot image back: done before the install, not since; flashing through fastbootd: done with a one-block image; older image pairs and slot B: not run |
 
 Commands are run from the top of this repository unless they say otherwise. Words in
@@ -402,8 +403,9 @@ from the output of step 1 but from a vendor image the first session had worked o
   `build_composer.py` builds the composer, from the recorded commands of this library;
   nobody has written that down as a script.
 - the directory `/vendor/lib64/chipsetsdk` with its six links, which came with the
-  software-rendering Mesa. `add-vendor-dir.sh` now creates the same directory; without it
-  `patch_image.py` stops with "directory missing in the image".
+  software-rendering Mesa. `add-vendor-dir.sh` now creates the same directory, with its
+  links. (`patch_image.py` at that time stopped with "directory missing in the image";
+  since the camera layer it creates a missing directory itself, but not the links.)
 - the composer library, then with patches `0001`, `0003`, `0004` and `0005`. Section 4.6
   replaces it.
 
@@ -496,7 +498,7 @@ why `0008` was needed, is known issue 1 of [`../README.md`](../README.md).
 |---|---|---|---|
 | `boot_a` | a boot image of the first session, 46833664 bytes (section 4.2) | `59674080fdb9e1beab3477a77dce441259c43ccbe8b371c28aceafb8588d33b1` | fastboot, last on 2026-11-28 |
 | `ohroot_a` | `system-gpu.img` | `e8f417d7c6b90525dcd0e17f43f61a89b57ed1d937104e9f76fc55e942fadbbc` | `sync_image.py`, 2026-11-29 |
-| `ohvendor_a` | `vendor-bridge6-plane-detach.img` | `692ff2889669d6f609b95b0485755eb36ad42a83d84122b166428fa476ab904f` | `sync_image.py`, 2026-11-29 |
+| `ohvendor_a` | `vendor-bridge8-camera.img` | `f245150912c6fd493d4e5c8a9c7c02a1b764428817f6c825293ea8bd1d6d9a77` | `sync_image.py`, 2026-11-29 |
 | `ohdata_a` | made empty at the first install; OpenHarmony's data since | | fastbootd, 2026-11-28 |
 
 The two OpenHarmony partitions were read back from the phone on 2026-11-29 and hash to these
@@ -513,7 +515,9 @@ How each was made, step by step:
   (section 4.4) →
   `vendor/build_vendor.py` → `patch_image.py` with the GPU libraries → `patch_image.py`
   with the composer as it was with patch `0007` and the new `larry-touchd` →
-  `patch_image.py` with the composer of section 4.6.
+  `patch_image.py` with the composer of section 4.6 (`vendor-bridge6-plane-detach.img`,
+  `692ff288…ab904f`) → `patch_image.py` with the camera layer of section 4.9, in two
+  steps (`vendor-bridge7-camera.img`, then `vendor-bridge8-camera.img`).
 
 ### 4.8 How far the scripts alone get
 
@@ -538,8 +542,77 @@ inputs are equal file by file but not bit by bit: `debugfs` stamps the time on w
 writes.
 
 The comparison was made with the vendor image that was on the phone at that time
-(`vendor-bridge5-keep-powered.img`). The image on the phone now differs from that one in a
-single file, the composer library of section 4.6.
+(`vendor-bridge5-keep-powered.img`). The image on the phone now differs from that one in the
+composer library of section 4.6 and in the 17 entries of the camera layer, which was
+rebuilt and compared on its own (section 4.9).
+
+### 4.9 The cameras
+
+A layer on top of the vendor image of section 4.4: the daemon that runs the phone's own
+Android camera library, OpenHarmony's driver library for it, their start scripts and
+configuration. [`../camera/README.md`](../camera/README.md) says how the parts fit together,
+what was checked on the phone and what is missing (video recording; the rotation of the
+stock Camera application's photos).
+
+```sh
+# 1. the Android side and two test programs, on the development host
+sh ports/larry/camera/build.sh larry_camd camprobe
+
+# 2. the driver library and the service-level test program, on the build machine
+OH_ROOT=OH_ROOT python3 ports/larry/camera/vdi/build_vdi.py
+OH_ROOT=OH_ROOT python3 ports/larry/camera/tools/build_ohcam.py
+#    bring vdi/out/libcamera_host_vdi_impl_1.0.z.so to camera/out/ of the checkout of step 1
+
+# 3. the files as they lie in the image, and the image
+HCGEN=HC_GEN sh ports/larry/camera/stage.sh WORK/camera-stage
+python3 common/tools/patch_image.py VENDOR.img VENDOR-camera.img WORK/camera-stage \
+    "bin/=u:object_r:vendor_bin_file:s0,lib64/=u:object_r:vendor_lib_file:s0,etc/=u:object_r:vendor_etc_file:s0,sys_prod/=u:object_r:vendor_etc_file:s0"
+```
+
+1. `build.sh` compiles for Android, not for OpenHarmony: the daemon runs on the phone's
+   own C library inside the Android root directory. It needs the sysroot of an Android NDK,
+   the Android camera HAL headers and three libraries copied from the phone to link
+   against; [`BINARIES.md`](BINARIES.md), section 7, lists them. **Done as written** in the
+   port's working directory. The sources here are those sources byte for byte; the copy
+   here was not run.
+2. Both scripts repeat the compiler and linker flags the OpenHarmony build recorded for a
+   library of its own (the camera host service; the camera framework's JS binding) and
+   write under their own directory only. **Done as written** in the port's working
+   directory on the build machine; the copies here were not run.
+3. `HC_GEN` is OpenHarmony's HDF configuration compiler, built from
+   `drivers/hdf_core/framework/tools/hc-gen` of the tree. `stage.sh` also makes the image's
+   `etc/init/hdf_devhost.cfg`: the bridge layer's file with the camera host added.
+   `VENDOR.img` has to carry the bridge layer as it is in this repository: its
+   `larry-bridge.sh` starts the daemon and mounts the `sys_prod` directory where
+   applications find it, and its `product_larry.para` has the parameter that lets the
+   user's storage come up without `hmdfs` (the Camera application waits for the media
+   library, which waits for that storage). **Done as written** with the copies here on
+   2026-11-29, on the outputs of steps 1 and 2 from the working directory: `stage.sh` gives
+   the 11 files of the stage the phone's image was made from, byte for byte, and
+   `patch_image.py` with that stage and the two bridge files on
+   `vendor-bridge6-plane-detach.img` gives an image whose 374 entries all equal
+   `vendor-bridge8-camera.img` in type, mode, owner, size, content and SELinux label.
+
+On the phone the layer went on in two steps with the loop of section 7:
+`vendor-bridge7-camera.img` (63 changed blocks: everything but the next three) and
+`vendor-bridge8-camera.img` (20 more: the capability file for the Camera application, the
+`sys_prod` mount in `larry-bridge.sh`, and the driver-host file as `stage.sh` writes it,
+with the camera host last). No library of a running critical service is replaced, so
+nothing was frozen for the write.
+
+Check after the boot, besides section 6 (the test programs are sent by hand, to
+`/data/local/tmp/camera`):
+
+```sh
+hdc -t SERIAL shell 'tail -3 /dev/.larry.log; grep ready /data/log/larry/larry-camd.log | tail -1'
+hdc -t SERIAL shell 'acm dump -i 100 | grep Verified; mount | grep -e " /sys_prod " -e " /storage/media/100/local "'
+hdc -t SERIAL shell /data/local/tmp/camera/ohcam-test          # the cameras the camera service offers
+hdc -t SERIAL shell /data/local/tmp/camera/ohcam-test 0 2 1    # back camera: 2 s of preview, one photo
+```
+
+`ohcam-test` prints numbers about the frames and the photo and keeps no picture. On the
+boot that was checked the daemon was started 12.8 s into the boot and had its two cameras
+at 18.9 s.
 
 ## 5. The first flash, through fastboot
 
@@ -653,6 +726,7 @@ export SERIAL=SERIAL
 
 # 1. make NEW.img from OLD.img, the image that is on the phone now
 python3 common/tools/patch_image.py OLD.img NEW.img STAGE_DIR [LABEL_FOR_NEW_FILES]
+#    (the label for all new files, or one per directory: "bin/=LABEL,lib64/=LABEL")
 #    or, for the whole bridge layer:  python3 ports/larry/vendor/build_vendor.py BASE.img NEW.img
 
 # 2. write the blocks that differ, from the running phone
@@ -667,7 +741,9 @@ sh ports/larry/tools/check_drivers.sh
 ```
 
 1. `patch_image.py` replaces or adds the files of `STAGE_DIR` in a copy of an image. A file
-   that exists keeps its mode, owner and label. `STAGE_DIR` is laid out like the image.
+   that exists keeps its mode, owner and label. A new file gets mode 0755 if the staged
+   file is executable and 0644 otherwise, and a directory that is missing is created with
+   the label of its parent. `STAGE_DIR` is laid out like the image.
 2. `sync_image.py` reads from the phone where the partition lies inside `super` (the
    mappings of `loop4` and `loop5`), and then:
    - the partition on the phone must hash to `OLD.img`, or nothing is written;
@@ -695,9 +771,9 @@ sh ports/larry/tools/check_drivers.sh
    `hdc -t SERIAL shell 'rm -f /data/larry-guard-armed /data/larry-guard-booted; sync'`.
 4. Section 6.
 
-Status: **done as written** on 2026-11-29. Six vendor images and one system image went onto
-the phone this way: 0.15 to 0.4 MiB of changed blocks for a change in the bridge layer or
-the composer, 24.1 and 23.8 MiB for the two GPU images. Every one of those boots came up. The guard was armed
+Status: **done as written** on 2026-11-29. Eight vendor images and one system image went onto
+the phone this way: 0.08 to 0.4 MiB of changed blocks for a change in the bridge layer, the
+composer or the cameras, 24.1 and 23.8 MiB for the two GPU images. Every one of those boots came up. The guard was armed
 each time and never had to act: neither the return after three minutes nor the return on
 a second boot has run on the phone. What `reboot_oh.py` does when the phone comes back in
 the bootloader instead of booting, and the refusals of `sync_image.py` (the phone does not
@@ -711,7 +787,8 @@ ran. `reboot_oh.py` was run only as far as its argument check.
 
 The two scripts in the vendor image have switches of their own, files that the hdc shell can
 create: `/data/larry-skip-modem` (no modem, no Wi-Fi), `/data/larry-skip-wlan`,
-`/data/larry-skip-sensors`, `/data/larry-skip-gpu` (the GPU's device node stays closed, and
+`/data/larry-skip-sensors`, `/data/larry-skip-camera` (the camera daemon is not started),
+`/data/larry-skip-gpu` (the GPU's device node stays closed, and
 Mesa falls back to its software path, which is far too slow to use and only keeps the
 system drawing). And a breaker: if a boot dies in its first 40 seconds, the next one skips
 the whole driver bridge and the GPU once, so the phone comes up and can be looked at. The port's
