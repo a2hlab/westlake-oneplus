@@ -34,8 +34,16 @@ for f in "$host" "$WL_HAP_SIGN_TOOL" "$dist/OpenHarmony.p12" "$dist/OpenHarmonyA
          "$WL_SC/verify/board-global-exports.txt" "$WL_SC/verify/executable-exports.txt"; do
   [ -f "$f" ] || die "missing $f"
 done
+# Westlake's published packages (InstalledPackages): the Play Store host's. A phone where the Store has not
+# published anything yet has no such directory: it is made, owned by the Store's bundle uid.
 store=$(wl_hdc shell "stat -c %u /data/service/el1/public/appspawnx/installed 2>/dev/null; exit 0" | tr -d '\r')
-[ -n "$store" ] || die "no Play Store host: Westlake's published packages (appspawnx/installed) are not there"
+if [ -z "$store" ]; then
+  store=$(wl_hdc shell "bm dump -n com.android.vending" | tr -d '\r' | grep -m1 -o '"uid": [0-9]*' | grep -o '[0-9]*$')
+  [ -n "$store" ] || die "no Play Store host: com.android.vending is not installed as a managed bundle"
+  wl_hdc shell "mkdir -p /data/service/el1/public/appspawnx/installed && chmod 755 /data/service/el1/public/appspawnx &&
+    chown $store:$store /data/service/el1/public/appspawnx/installed && chmod 755 /data/service/el1/public/appspawnx/installed" >/dev/null
+  echo "  appspawnx/installed made for the Play Store (uid $store)"
+fi
 runtime=$(wl_hdc shell "sed -n 's/.*source_app_namespace \([^ ]*\) .*/\1/p' $REG/com.android.vending.start 2>/dev/null; exit 0" | tr -d '\r')
 [ -n "$runtime" ] || die "the Play Store does not run as a managed bundle ($REG/com.android.vending.start)"
 
