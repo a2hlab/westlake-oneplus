@@ -42,8 +42,8 @@ OH transition that never plays (alpha 0, scale 0).
 - a manifest checkout whose `tools/probe_source_app.py` has `--touch-device` (`WL_MANIFEST`, branch
   `oneplus-touch`, [manifest#71](https://github.com/a2hlab/manifest/pull/71)).
 
-Put the paths and the build directory names in `westlake/local.sh` (git-ignored); `config.sh` lists the
-variables. On WSL with the Windows `hdc.exe`, set `HDC_EXE` and `WL_HDC=westlake/tools/hdc-retry.sh`, which
+Put the paths and the build directory names in `common/westlake/local.sh` (git-ignored); `config.sh` lists the
+variables. On WSL with the Windows `hdc.exe`, set `HDC_EXE` and `WL_HDC=common/westlake/tools/hdc-retry.sh`, which
 repeats calls that a dead WSL interop socket dropped (the probes fail on a lost call). It follows
 westlake-harness `device/hdc_wsl.sh` and adds the repeat: here a socket that had just passed that script's check
 still failed the next call.

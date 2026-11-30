@@ -10,9 +10,9 @@ var=WL_APP_INPUT_$app; wl_need WL_SC WL_WESTLAKE WL_MANIFEST WL_OVERRIDE WL_SHIM
 [ -f "$WL_OUT/framework/device-report.json" ] || die "run 04-framework.sh first"
 [ -d "$WL_OUT/override-op6" ] || die "run 02-bridge.sh first"
 grep -q -- '--touch-device' "$WL_MANIFEST/tools/probe_source_app.py" \
-  || die "$WL_MANIFEST/tools/probe_source_app.py has no --touch-device (see westlake/README.md)"
+  || die "$WL_MANIFEST/tools/probe_source_app.py has no --touch-device (see common/westlake/README.md)"
 grep -q EVIOCGMTSLOTS "$WL_WESTLAKE/native/touchfwd.c" \
-  || die "$WL_WESTLAKE/native/touchfwd.c lacks the first-touch fix (see westlake/README.md)"
+  || die "$WL_WESTLAKE/native/touchfwd.c lacks the first-touch fix (see common/westlake/README.md)"
 out=$WL_OUT/launch-$app; rm -rf "$out"
 rl=(); for l in $WL_RUNTIME_LIBS; do rl+=(--runtime-library "$l"); done
 

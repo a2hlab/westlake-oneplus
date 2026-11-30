@@ -64,7 +64,7 @@ Known limitations:
   loop (power_host) waits on; the power key still turns the display off and on, the screen timeout turns it off.
   OH's suspend on screen timeout is turned off as well (vendor patch). The images of release `v6.1.0.31-r2` predate
   the wake lock: on them, take it after each boot with `hdc shell "echo no_suspend > /sys/power/wake_lock"`
-  (`../../westlake/03-prep.sh` does). If the phone is already looping, hold the power key for 10-15 s and boot OH again
+  (`../../common/westlake/03-prep.sh` does). If the phone is already looping, hold the power key for 10-15 s and boot OH again
   (`11-boot-oh.sh`).
 
 ## What you need
@@ -137,7 +137,7 @@ flash rewrite `system_b`/`vendor_b`.
 
 ## Android apps with Westlake
 
-[westlake/](../../westlake/README.md) (at the top of the repository) runs Android apps on this build with [Westlake](https://github.com/a2hlab/westlake): Fossify Clock opens over the host app's window and takes taps on the touchscreen. Five scripts: the phone's runtime pieces (GPU stand-in, firmware list), the window bridge for OH's classic window manager, and per boot the phone tools, the framework and the app.
+[common/westlake/](../../common/westlake/README.md) runs Android apps on this build with [Westlake](https://github.com/a2hlab/westlake): Fossify Clock opens over the host app's window and takes taps on the touchscreen. Five scripts: the phone's runtime pieces (GPU stand-in, firmware list), the window bridge for OH's classic window manager, and per boot the phone tools, the framework and the app.
 
 ## What the patches change
 
@@ -182,7 +182,7 @@ bring-up record: every failure, how it showed and what fixed it.
 ../../common/patches/oh/<project path>/      patches for OpenHarmony projects
 patches/kernel/                 kernel patches + config fragment
 scripts/                        host setup, sync, build, install, boot (00..12), helpers
-../../westlake/                 Android apps with Westlake on this build (01..07, tap.sh, tools/: rounds)
+../../common/westlake/          Android apps with Westlake on this build (01..07, tap.sh, tools/: rounds)
 docs/bringup-notes.md           how it was brought up, failure by failure
 ```
 

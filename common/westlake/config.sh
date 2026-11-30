@@ -1,8 +1,13 @@
 #!/bin/bash
 # Settings for running Android apps with Westlake on the OnePlus 6 (OpenHarmony 6.1 from this repo).
-# Machine paths and the names of your Westlake builds go in westlake/local.sh (git-ignored); see README.md.
+# Machine paths and the names of your Westlake builds go in common/westlake/local.sh (git-ignored); see README.md.
 WL_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-. "$WL_DIR/../ports/enchilada/scripts/config.sh"
+. "$WL_DIR/../../ports/enchilada/scripts/config.sh"
+# A local.sh left where it was before the move (westlake/ at the top of the repository) is no longer read: stop.
+if [ -f "$WL_DIR/../../westlake/local.sh" ] && [ ! -f "$WL_DIR/local.sh" ]; then
+  echo "ERROR: westlake/local.sh is still at the top of the repository: move it to common/westlake/local.sh" >&2
+  case $- in *i*) return 1 ;; *) exit 1 ;; esac
+fi
 [ -f "$WL_DIR/local.sh" ] && . "$WL_DIR/local.sh"
 
 # --- Westlake checkouts and builds ---
@@ -34,16 +39,16 @@ else
 fi
 
 # --- the phone ---
-: "${WL_HDC:=$HDC}"                     # hdc the Westlake probes run (on WSL: westlake/tools/hdc-retry.sh)
+: "${WL_HDC:=$HDC}"                     # hdc the Westlake probes run (on WSL: common/westlake/tools/hdc-retry.sh)
 WL_TOUCH_DEVICE=/dev/input/event1       # Synaptics S3706B (event2 is the volume keys)
 WL_TOUCH_SIZE=1080x2280                 # its raw range 0..1079 x 0..2279 covers the whole screen
 
 wl_build() {  # wl_build NAME -> directory of a Westlake build
-  local n=$1; [ -n "$n" ] || die "a Westlake build is not set (westlake/local.sh)"
+  local n=$1; [ -n "$n" ] || die "a Westlake build is not set (common/westlake/local.sh)"
   case "$n" in /*) printf '%s\n' "$n" ;; *) printf '%s\n' "$WL_SC/verify/out/$n" ;; esac
 }
 wl_need() {   # wl_need VAR... : every variable must be set
-  local v; for v in "$@"; do [ -n "${!v:-}" ] || die "$v is not set (westlake/local.sh, see westlake/README.md)"; done
+  local v; for v in "$@"; do [ -n "${!v:-}" ] || die "$v is not set (common/westlake/local.sh, see common/westlake/README.md)"; done
 }
 wl_hdc() { "$WL_HDC" -t "$HDC_TARGET" "$@" </dev/null; }
 wl_tool_path() {  # a local path as hdc can open it (Windows form for hdc.exe, also behind tools/hdc-retry.sh)

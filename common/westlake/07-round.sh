@@ -32,7 +32,7 @@
 # /data/local/tmp/a2hlab-input-cache), the launch archive goes once it is unpacked, and the bundle's uninstall
 # removes the rest. Before each app /data must have MIN_FREE_MB free.
 #
-# Needs (westlake/local.sh): what 06-managed.sh needs, and
+# Needs (common/westlake/local.sh): what 06-managed.sh needs, and
 #   WL_HARNESS  a westlake-harness checkout (device/prep_apps.py, harness/westlake_gap)
 #   WL_ROUND    the round's directory, made by `07-round.sh --setup`: corpus/ (a view of $WL_CORPUS), manifest/
 #               (a copy of $WL_MANIFEST whose app-inputs.lock.json carries the corpus pins), inputs/, logs/, launch/

@@ -2,7 +2,7 @@
 # Set a phone up so that apps the Play Store installs become apps on its home screen, with no PC (westlake
 # installer branch: OhAppInstaller in the Store's process, westlake_installd as root), and so that the phone's
 # Westlake apps and Play hosts start after every boot (the init service westlake_boot, image patch
-# device/board/oneplus 0007, runs westlake/boot/westlake-boot.sh). Run once the Play services and Play Store hosts
+# device/board/oneplus 0007, runs common/westlake/boot/westlake-boot.sh). Run once the Play services and Play Store hosts
 # run as managed bundles (the Store's bundle owns Westlake's published packages).
 #
 # On the phone afterwards:
