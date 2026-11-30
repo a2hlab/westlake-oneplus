@@ -39,8 +39,8 @@ ports/<codename>/        one phone model: kernel patches, build, install and boo
   it can use and keeps its own changes in its own directory;
   [common/README.md](common/README.md#adding-a-model) lists the steps.
 
-The `main` branch (OpenHarmony 6.1 for the OnePlus 6, and the Westlake runtime) still has the layout from before
-2026-11-29, with the OnePlus 6 files at the top of the repository.
+The `main` branch (OpenHarmony 6.1 for the OnePlus 6, and the Westlake runtime) has this layout too since
+2026-11-30: its OnePlus 6 files are under `ports/enchilada`, its Westlake scripts under `common/westlake`.
 
 ## Credits and licenses
 
