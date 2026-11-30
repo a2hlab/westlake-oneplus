@@ -47,7 +47,8 @@ applied_count() {
   local k i f tmp ok
   for ((k = $#; k > 0; k--)); do
     tmp=$(mktemp -d /tmp/apply-patches.XXXXXX)
-    for f in $(sed -n 's#^+++ b/##p' "${@:1:k}" | sort -u); do
+    # The files each patch names: its +++ lines, and its diff --git lines for files with none (a binary file).
+    for f in $(sed -n -e 's#^+++ b/##p' -e 's#^diff --git a/.* b/##p' "${@:1:k}" | sort -u); do
       if [ -e "$dir/$f" ]; then mkdir -p "$tmp/$(dirname "$f")"; cp -p "$dir/$f" "$tmp/$f"; fi
     done
     ok=1
