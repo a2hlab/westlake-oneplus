@@ -11,7 +11,7 @@
 #   /data/service/el1/public/appspawnx/installer/   the Store's (its uid owns it): host.hap (the unsigned host
 #                                           every app's bundle is made from), sign/ (OpenHarmony's public sample
 #                                           development credentials and profile template), hap-sign-tool (OH's
-#                                           C++ signing tool, built by scripts/05 with vendor/oneplus patch 0006),
+#                                           C++ signing tool, built by ports/enchilada/scripts/05-build-oh.sh with vendor/oneplus patch 0006),
 #                                           board-global-exports.txt and executable-exports.txt (the names OH's
 #                                           loader shows every library; the app libraries' rewrite needs them)
 # On an image with Westlake's bundle manager extension (device/board/oneplus patch 0008), bundles install

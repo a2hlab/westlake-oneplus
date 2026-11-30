@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
   OnePlus 6/6T community port (https://gitee.com/ohos_port), pinned to the commits this build was tested with.
-  scripts/01-sync.sh copies this file to .repo/local_manifests/. The OpenHarmony projects themselves come from the
-  release tag OpenHarmony-v6.1-Release (every project at that tag); manifests/oh61-full-pinned.xml lists all SHAs.
+  ports/enchilada/scripts/01-sync.sh copies this file to .repo/local_manifests/. The OpenHarmony projects themselves come from the
+  release tag OpenHarmony-v6.1-Release (every project at that tag); oh61-full-pinned.xml (beside this file) lists all SHAs.
 
   Branches the commits were taken from (2026-11-16):
     device_board_oneplus, device_soc_qualcomm        OpenHarmony-6.1-LTS

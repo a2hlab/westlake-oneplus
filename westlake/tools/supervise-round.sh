@@ -2,7 +2,7 @@
 # supervise-round.sh TAG [FIRST [LAST]]: run corpus round TAG (07-round.sh) to its end without a person.
 #
 # 07-round.sh resumes from logs/TAG/results.tsv and stops with exit 4 when the phone stops answering. Then: a phone
-# in Qualcomm crash-dump mode (a hang) is captured and restarted by scripts/recover-phone.sh; a phone that rebooted
+# in Qualcomm crash-dump mode (a hang) is captured and restarted by ports/enchilada/scripts/recover-phone.sh; a phone that rebooted
 # by itself is waited for; either way 03-prep.sh and 04-framework.sh run again, and the round goes on. The app that
 # was running is launched again; an app during which the phone stopped answering twice gets the result "phone-hung"
 # and is skipped (a later RETRY=1 run would launch it again: finish-round.sh leaves those out). Ends when the round
@@ -20,7 +20,7 @@ set -uo pipefail
 wl_need WL_ROUND
 TAG=${1:?usage: $0 TAG [FIRST [LAST]]}; FIRST=${2:-1}; LAST=${3:-100000}
 R=$WL_ROUND; LOG=$R/supervise-$TAG.log; MAX_RESTARTS=${MAX_RESTARTS:-40}
-RECOVER=$WL_DIR/../scripts/recover-phone.sh
+RECOVER=$SCRIPTS_DIR/recover-phone.sh
 say() { echo "$(date '+%F %T') $*" | tee -a "$LOG"; }
 s() { timeout 90 "$WL_HDC" -t "$HDC_TARGET" shell "$@" </dev/null 2>&1 | tr -d '\r'; }
 booted() { [ "$(s 'param get bootevent.boot.completed' | tr -d '\n ')" = true ]; }

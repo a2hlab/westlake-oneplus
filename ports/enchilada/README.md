@@ -1,4 +1,9 @@
-# westlake-oneplus
+# OnePlus 6 (`enchilada`)
+
+The OnePlus 6 part of [westlake-oneplus](../../README.md). Run every command below from this directory
+(`ports/enchilada`): `scripts/`, `patches/` and `docs/` are the ones here. The OpenHarmony source pins and
+the OpenHarmony-tree patches are shared with the other models and live in [`common/`](../../common) at the top of
+the repository; the scripts find them by themselves.
 
 OpenHarmony 6.1 on the **OnePlus 6** (`enchilada`, SDM845): everything needed to build the same images we run and
 put them on a phone (or to install the [prebuilt images](#install-without-building)), as the base for running
@@ -34,7 +39,7 @@ How this was verified (2026-11-17):
   45 apps installed, launcher and SystemUI running.
 - From-scratch builds (empty `out/` and ccache) found two gaps that an incremental tree never shows, both fixed
   here: a missing build-order dependency in the port's display driver (a clean parallel build failed with
-  `'v1_2/display_composer_type.h' file not found`, see [`device/soc/qualcomm`](patches/oh/device/soc/qualcomm)),
+  `'v1_2/display_composer_type.h' file not found`, see [`device/soc/qualcomm`](../../common/patches/oh/device/soc/qualcomm)),
   and `kmod` (`depmod`) missing on minimal Ubuntu installs (`00-host-setup.sh`).
 - With those fixes, a full build of the fresh clone's tree (`04`-`06`, empty `out/` and ccache) in a clean
   `ubuntu:24.04` container on a 72-thread server took about 2 hours, and its images, installed by
@@ -59,7 +64,7 @@ Known limitations:
   loop (power_host) waits on; the power key still turns the display off and on, the screen timeout turns it off.
   OH's suspend on screen timeout is turned off as well (vendor patch). The images of release `v6.1.0.31-r2` predate
   the wake lock: on them, take it after each boot with `hdc shell "echo no_suspend > /sys/power/wake_lock"`
-  (`westlake/03-prep.sh` does). If the phone is already looping, hold the power key for 10-15 s and boot OH again
+  (`../../westlake/03-prep.sh` does). If the phone is already looping, hold the power key for 10-15 s and boot OH again
   (`11-boot-oh.sh`).
 
 ## What you need
@@ -85,7 +90,7 @@ Each [release](https://github.com/a2hlab/westlake-oneplus/releases) has the imag
 only the phone and tools above plus `curl`, `zstd` and `sha256sum`:
 
 ```sh
-git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus
+git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus/ports/enchilada
 scripts/09-get-images.sh    # latest release -> ~/oh61-oneplus6/prebuilt: download, check, unpack
 export IMAGES_DIR=~/oh61-oneplus6/prebuilt BOOT_IMG=~/oh61-oneplus6/prebuilt/boot-oneplus6.img
 scripts/10-install.sh && scripts/11-boot-oh.sh && scripts/check-oh.sh
@@ -97,7 +102,7 @@ install) is the same as for self-built images, see [Install and boot](#install-a
 ## Build
 
 ```sh
-git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus
+git clone https://github.com/a2hlab/westlake-oneplus && cd westlake-oneplus/ports/enchilada
 sudo scripts/00-host-setup.sh && scripts/00-host-setup.sh   # packages; then libtinfo5 + repo launcher
 scripts/01-sync.sh          # OH 6.1 release tag + the port repos at the tested commits (~100 GB download)
 scripts/02-prebuilts.sh     # OH prebuilts; Node 18 as "current"
@@ -110,7 +115,7 @@ scripts/06-make-boot.sh     # boot image (kernel + DTB + OH ramdisk)
 Settings are in [`scripts/config.sh`](scripts/config.sh): `WORK_DIR` (default `~/oh61-oneplus6`), `JOBS`,
 tool paths, phone serial. Put your own values in `scripts/local.sh` (git-ignored).
 `scripts/verify-pins.sh` checks that all 505 projects of the tree are at the commits listed in
-[`manifests/oh61-full-pinned.xml`](manifests/oh61-full-pinned.xml).
+[`common/manifests/oh61-full-pinned.xml`](../../common/manifests/oh61-full-pinned.xml).
 
 ## Install and boot
 
@@ -132,22 +137,22 @@ flash rewrite `system_b`/`vendor_b`.
 
 ## Android apps with Westlake
 
-[westlake/](westlake/README.md) runs Android apps on this build with [Westlake](https://github.com/a2hlab/westlake): Fossify Clock opens over the host app's window and takes taps on the touchscreen. Five scripts: the phone's runtime pieces (GPU stand-in, firmware list), the window bridge for OH's classic window manager, and per boot the phone tools, the framework and the app.
+[westlake/](../../westlake/README.md) (at the top of the repository) runs Android apps on this build with [Westlake](https://github.com/a2hlab/westlake): Fossify Clock opens over the host app's window and takes taps on the touchscreen. Five scripts: the phone's runtime pieces (GPU stand-in, firmware list), the window bridge for OH's classic window manager, and per boot the phone tools, the framework and the app.
 
 ## What the patches change
 
 | Patch | Why |
 |---|---|
-| [`device/board/oneplus`](patches/oh/device/board/oneplus) | 5.10.194 modules; `/data` on tmpfs with the token setup redone after the mount (otherwise every native service has access token 0, samgr rejects them all and init panics the kernel); USB controller `a600000.dwc3` (the 6.6 name `a600000.usb` leaves hdc without USB); optional log dumper |
-| [`vendor/oneplus`](patches/oh/vendor/oneplus) | parts OH 6.1 needs in the fajita product config; drop two features 6.1 rejects; Wi-Fi as on rk3568 (nl80211 driver client, default chip HAL, chip driver service); no auto-suspend on screen timeout |
-| [`foundation/communication/wifi`](patches/oh/foundation/communication/wifi) | scan results: the beacon P2P element was read past the end of the probe-response buffer (crashed the Wi-Fi service on 7.0) |
-| [`device/soc/qualcomm`](patches/oh/device/soc/qualcomm) | the display HDI libraries wait for the IDL headers they include (v1.1-v1.3); without it a clean build can fail with `'v1_2/display_composer_type.h' file not found` |
+| [`device/board/oneplus`](../../common/patches/oh/device/board/oneplus) | 5.10.194 modules; `/data` on tmpfs with the token setup redone after the mount (otherwise every native service has access token 0, samgr rejects them all and init panics the kernel); USB controller `a600000.dwc3` (the 6.6 name `a600000.usb` leaves hdc without USB); optional log dumper |
+| [`vendor/oneplus`](../../common/patches/oh/vendor/oneplus) | parts OH 6.1 needs in the fajita product config; drop two features 6.1 rejects; Wi-Fi as on rk3568 (nl80211 driver client, default chip HAL, chip driver service); no auto-suspend on screen timeout |
+| [`foundation/communication/wifi`](../../common/patches/oh/foundation/communication/wifi) | scan results: the beacon P2P element was read past the end of the probe-response buffer (crashed the Wi-Fi service on 7.0) |
+| [`device/soc/qualcomm`](../../common/patches/oh/device/soc/qualcomm) | the display HDI libraries wait for the IDL headers they include (v1.1-v1.3); without it a clean build can fail with `'v1_2/display_composer_type.h' file not found` |
 | [`kernel/0001`](patches/kernel/0001-shmem-user-xattrs.patch) | `user.*` xattrs on tmpfs (upstream since 6.6): OH's databases set `user.security`; without it no app installs and the phone sits on the boot animation |
 | [`kernel/0002`, `0003`](patches/kernel) | OnePlus 6 msm-id/board-id in the DTB; ramoops without ECC (bring-up leftovers) |
 | [`kernel/0011`](patches/kernel/0011-oneplus6-reserved-memory-as-mainline.patch) | the OnePlus 6 reserved-memory map of mainline: the full removed region (28 MB at 0x88f00000, not 2 MB), the rmtfs guard pages and the bootloader's splash framebuffer; the missing 26 MB is firmware-protected and hung the phone under memory pressure (the `oh-7.0` branch's patch of the same number; the numbers between are that branch's) |
 | [`kernel/oneplus6.config`](patches/kernel/oneplus6.config) | Terminus 16x32 console font for the on-screen boot log |
-| [`build`](patches/oh/build), [`arkcompiler/ets_runtime`](patches/oh/arkcompiler/ets_runtime) | host tools vs GCC 13 headers (Ubuntu 24.04) |
-| [`third_party/jsframework`](patches/oh/third_party/jsframework), [`third_party/libnl`](patches/oh/third_party/libnl) | Node 14 for one tool while the build uses Node 18; autoconf 2.72 |
+| [`build`](../../common/patches/oh/build), [`arkcompiler/ets_runtime`](../../common/patches/oh/arkcompiler/ets_runtime) | host tools vs GCC 13 headers (Ubuntu 24.04) |
+| [`third_party/jsframework`](../../common/patches/oh/third_party/jsframework), [`third_party/libnl`](../../common/patches/oh/third_party/libnl) | Node 14 for one tool while the build uses Node 18; autoconf 2.72 |
 
 Each patch file starts with its rationale. [`docs/bringup-notes.md`](docs/bringup-notes.md) has the full
 bring-up record: every failure, how it showed and what fixed it.
@@ -172,14 +177,18 @@ bring-up record: every failure, how it showed and what fixed it.
 ## Layout
 
 ```
-manifests/ohport.xml            port repos pinned to the tested commits (repo local manifest)
-manifests/oh61-full-pinned.xml  every project of the tested tree with its commit
-patches/oh/<project path>/      patches for OpenHarmony projects
+../../common/manifests/ohport.xml            port repos pinned to the tested commits (repo local manifest)
+../../common/manifests/oh61-full-pinned.xml  every project of the tested tree with its commit
+../../common/patches/oh/<project path>/      patches for OpenHarmony projects
 patches/kernel/                 kernel patches + config fragment
 scripts/                        host setup, sync, build, install, boot (00..12), helpers
-westlake/                       Android apps with Westlake on this build (01..07, tap.sh, tools/: rounds)
+../../westlake/                 Android apps with Westlake on this build (01..07, tap.sh, tools/: rounds)
 docs/bringup-notes.md           how it was brought up, failure by failure
 ```
+
+Before the per-model layout all of this sat at the top of the repository (`scripts/`, `patches/`, `manifests/`,
+`docs/`). A checkout that has a `scripts/local.sh` from before the move: move it to
+`ports/enchilada/scripts/local.sh` (the scripts stop and say so until it is moved).
 
 ## Credits and licenses
 
