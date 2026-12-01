@@ -8,7 +8,7 @@ State on 2026-11-30 (host session, nobody at the phone).
 
 | Image | Files | From |
 |---|---|---|
-| vendor | `etc/init/westlake.cfg`: the boot service `westlake_boot`, run once boot completes: `/data/local/tmp/a2hlab-installed/westlake-boot.sh` (Westlake's spawn router, installer helper, Play hosts; placed by `westlake/08-installer.sh`) | oh-7.0 patch `device/board/oneplus/0007` |
+| vendor | `etc/init/westlake.cfg`: the boot service `westlake_boot`, run once boot completes: `/data/local/tmp/a2hlab-installed/westlake-boot.sh` (Westlake's spawn router, installer helper, Play hosts; placed by [`common/westlake/08-installer.sh`](../../../common/westlake/08-installer.sh)) | [`common/patches/oh/device/board/oneplus/0007-oneplus6-westlake-boot.patch`](../../../common/patches/oh/device/board/oneplus/0007-oneplus6-westlake-boot.patch) |
 | system | `lib64/libwestlake_bms_ext.z.so`, `etc/app/bms-extensions.json`, `etc/westlake/managed-host.hap`: the bundle manager extension that installs Westlake's managed bundles unsigned | oh-7.0 patch `device/board/oneplus/0008` |
 
 `platform/build-vendor.py` keeps `westlake.cfg` of the fajita vendor image, and the system image is the fajita
