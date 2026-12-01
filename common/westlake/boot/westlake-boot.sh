@@ -47,13 +47,24 @@ fi
 # Play services and the Play Store, if this phone has them: started now and again whenever one is gone. Apps need
 # both: Strava and Authenticator refused to run ("Google Play services ... not supported") while the Store was not
 # running, though Play services was.
+# The app in front, if it is one Westlake set up: "bundle ability" from its mission name (bundle:module:ability).
+front_app() {
+  aa dump -a 2>/dev/null | grep -B8 'state #FOREGROUND' |
+    sed -n 's/.*mission name #\[#\([^:]*\):[^:]*:\([^]]*\)\].*/\1 \2/p' | while read -r b a; do
+      case $b in com.google.android.gms|com.android.vending) continue ;; esac
+      [ -f /data/service/el1/public/westlake-registry/managed/$b.start ] && { echo "$b $a"; break; }
+    done
+}
+
 first=1
 while :; do
   started=0
+  front=""
   for host in com.google.android.gms:gms.ability com.android.vending:store.ability; do
     pkg=${host%%:*}; ability=$(cat "$I/${host#*:}" 2>/dev/null)
     [ -n "$ability" ] && [ -f /data/service/el1/public/westlake-registry/managed/$pkg.start ] || continue
     pidof $pkg > /dev/null && continue
+    [ $first = 1 ] || [ -n "$front" ] || front=$(front_app)
     out=$(aa start -b $pkg -a "$ability" 2>&1); rc=$?
     echo "$(date '+%F %T') starting $pkg: rc=$rc $(echo $out)"
     started=1
@@ -61,9 +72,13 @@ while :; do
     sleep 3
   done
   # Their abilities come to the front (Play services' as a blank starting window, the user found a white screen
-  # after unlocking): at boot nothing else is in front, so HOME puts them back; a restart later (rare) is left alone
-  # rather than sending the user's app away.
+  # after unlocking): at boot nothing else is in front, so HOME puts them back. A restart later brought that blank
+  # window over the app in use (the D600, microG's keep-alive, 11-30): the app that was in front goes back in front.
   if [ $first = 1 ] && [ $started = 1 ]; then uinput -K -d 1 -u 1 > /dev/null 2>&1; echo "home pressed"; fi
+  if [ $first = 0 ] && [ $started = 1 ] && [ -n "$front" ]; then
+    out=$(aa start -b ${front%% *} -a ${front#* } 2>&1)
+    echo "$(date '+%F %T') ${front%% *} back in front: $(echo $out)"
+  fi
   first=0
   sleep 60
 done
