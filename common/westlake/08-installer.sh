@@ -38,7 +38,10 @@ done
 # published anything yet has no such directory: it is made, owned by the Store's bundle uid.
 store=$(wl_hdc shell "stat -c %u /data/service/el1/public/appspawnx/installed 2>/dev/null; exit 0" | tr -d '\r')
 if [ -z "$store" ]; then
-  store=$(wl_hdc shell "bm dump -n com.android.vending" | tr -d '\r' | grep -m1 -o '"uid": [0-9]*' | grep -o '[0-9]*$')
+  # The whole dump first: grep -m1 stopped reading while hdc still wrote, and under pipefail that SIGPIPE (141)
+  # ended the script without a word (a fresh OnePlus 8T, 12-01).
+  dump=$(wl_hdc shell "bm dump -n com.android.vending" | tr -d '\r')
+  store=$(printf '%s\n' "$dump" | grep -o '"uid": [0-9]*' | head -n 1 | grep -o '[0-9]*$' || true)
   [ -n "$store" ] || die "no Play Store host: com.android.vending is not installed as a managed bundle"
   wl_hdc shell "mkdir -p /data/service/el1/public/appspawnx/installed && chmod 755 /data/service/el1/public/appspawnx &&
     chown $store:$store /data/service/el1/public/appspawnx/installed && chmod 755 /data/service/el1/public/appspawnx/installed" >/dev/null
