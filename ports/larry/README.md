@@ -14,7 +14,7 @@ state on 2026-11-30.
 | [`docs/notes/gpu.md`](docs/notes/gpu.md) | working notes of the GPU part: decisions, the 27 Mesa patches, defects found, tests |
 | [`camera/README.md`](camera/README.md) | the cameras: how the phone's own camera library is run for OpenHarmony, which way up its pictures stand and why, the build, the checks, what is missing |
 | [`venc/README.md`](venc/README.md) | the hardware H.264 encoder: why recordings had no picture, how the phone's video driver is used, the checks, the limits |
-| [`system/README.md`](system/README.md) | the two changes to the system image of 2026-11-30: a utility library rebuilt because this kernel lacks a system call, and the Camera application's corrected packages |
+| [`system/README.md`](system/README.md) | the three changes to the system image of 2026-11-30: a utility library rebuilt because this kernel lacks a system call, the Camera application's corrected packages, and the C library rebuilt so that the names of memory regions stay readable on this kernel |
 | [`docs/codex-bringup-record.md`](docs/codex-bringup-record.md) | the record of the first bring-up session, which this page replaced |
 
 The system image is the OnePlus 6 build ([`ports/enchilada`](../enchilada/README.md),
@@ -86,7 +86,7 @@ that report. The owner looked at the camera once more, at 20:48 that evening, an
 | Boot slots | neither slot is marked "successful", and both hold the OpenHarmony boot image. The try counter of slot A has stood at seven through every plain reboot since slot B lost its flag, for a reason nobody here knows; if it ever runs out, `fastboot set_active a` from a computer brings the slot back. Slot B was never booted ([`docs/FLASHING.md`](docs/FLASHING.md#8-ways-back)) |
 | Wi-Fi on the new layout | the radio is up and scans both bands, but the one network the phone knows was off the air when the layout was changed, so no connection has been made since |
 | Updates | no update mechanism. Images are changed with development tools only |
-| Westlake | launching an Android app through Westlake has not been tried on this phone |
+| Westlake | runs since 2026-11-30: Play Store apps install as OpenHarmony apps and start from their icons, after a reboot too; Goodreads crashes in its Bugsnag library since then ([`westlake/README.md`](westlake/README.md)) |
 
 ## Known issues
 

@@ -1,10 +1,12 @@
 # What the N30 changes in the system image, after developer mode and the GPU libraries
 
-Two changes, both from 2026-11-30. The system image on the phone since then is
-`system-cam2.img` ([`../docs/FLASHING.md`](../docs/FLASHING.md), sections 4.3 and 4.7).
+Three changes, all from 2026-11-30. The first two made `system-cam2.img`; Westlake's files
+([`../westlake/README.md`](../westlake/README.md)) and the third came after
+([`../docs/FLASHING.md`](../docs/FLASHING.md), sections 4.3 and 4.7).
 
 | Change | In the image | Described in |
 |---|---|---|
+| the C library rebuilt with two patches, so that the names of memory regions stay readable on this kernel (parsers of `/proc/PID/maps` failed: Goodreads crashed) | `/system/lib/ld-musl-aarch64.so.1` | [`musl/`](musl) |
 | `libutils.z.so` rebuilt with one patch, so that OpenHarmony's services can remove directories on this kernel | `/system/lib64/chipset-sdk-sp/libutils.z.so` | this page, [`c_utils/`](c_utils) |
 | the stock Camera application's two packages with their direction tables corrected | `/system/app/com.ohos.camera/Camera.hap`, `cameraPicker.hap` | [`../camera/README.md`](../camera/README.md), [`../camera/app/patch_camera_app.py`](../camera/app/patch_camera_app.py) |
 

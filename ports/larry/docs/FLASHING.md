@@ -550,8 +550,8 @@ why `0008` was needed, is known issue 1 of [`../README.md`](../README.md).
 | Partition | Image | SHA-256 | How it got there |
 |---|---|---|---|
 | `boot_a`, `boot_b` | `boot-oh7-larry.img` as `build-boot.py` makes it, 46813184 bytes (section 4.2) | `fe0cf41f05cd5680004fde1ed7dcc1222068982e9f59eb46a1b9fcf83c4bf047` | fastboot, 2026-11-29 (section 10) |
-| `ohroot_a` | `system-cam2.img` | `a2b92fba49c63e72da1c908cd423a43b1d158ea39e232d4a490f460c8648739e` | `sync_image.py`, 2026-11-30 |
-| `ohvendor_a` | `vendor-bridge13-guard.img` | `ec2542eb19629aa33cf653c22bd7278a0959b4ce0d3ce3d975b08eeba9c87a56` | `sync_image.py`, 2026-11-30 |
+| `ohroot_a` | `system-cam2.img` + Westlake's files ([`../westlake/README.md`](../westlake/README.md)) + the rebuilt C library ([`../system/musl/README.md`](../system/musl/README.md)) | `69478db5fddf708d2b8c976ade35b61e2cf0eda7b5c7b152a77e7d5a70c473e2` | `sync_image.py`, 2026-11-30 |
+| `ohvendor_a` | `vendor-bridge13-guard.img` + Westlake's files ([`../westlake/README.md`](../westlake/README.md)) | `943ba7acb5bc023c13f3d93d63ea94e93c55d015454341a240e48610c91c011b` | `sync_image.py`, 2026-11-30 |
 | `ohcompat_a` | `compat.img` (section 10.2) | `39f7abc3ebc578b027b28ec541e23206ec2811011baca21f7638d412b4ea8012` | fastbootd, 2026-11-29 |
 | `userdata` | OpenHarmony's data, moved there from `ohdata_a` (section 10.4) | | `move_data.sh`, 2026-11-29 |
 | `ohdata_a` | made empty at the first install; OpenHarmony's data until the move; the spare since | | fastbootd, 2026-11-28 |
