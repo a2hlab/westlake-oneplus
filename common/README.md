@@ -7,6 +7,7 @@
 | [`manifests/oh70-full-pinned.xml`](manifests/oh70-full-pinned.xml) | the same for the OpenHarmony 7.0 tree |
 | [`patches/oh/<project path>/`](patches/oh) | patches for OpenHarmony projects, in the directory layout of the source tree |
 | [`patches/port-7.0/`](patches/port-7.0) | the community port's own patches that needed a rebase onto 7.0 (same file names as the port's) |
+| [`patches/westlake-v2/`](patches/westlake-v2) | opt-in OpenHarmony 7.0 system-service & SELinux patch set synchronized from Westlake v2 (AOSP 17 + persistent Bionic `zygote-x`), applied via [`westlake/v2-apply-oh70-patches.sh`](westlake/v2-apply-oh70-patches.sh) |
 | [`lib/phone.sh`](lib/phone.sh) | how a host script reaches a phone: which `adb`, `fastboot` and `hdc` to call and how (also Windows tools from WSL), and the helpers `die` and `step`; for bash, read after the model's own values |
 | [`tools/`](tools) | tools that do not depend on the model: the table [below](#tools) |
 | [`westlake/`](westlake) | the scripts that run Android apps with [Westlake](https://github.com/a2hlab/westlake) on a phone that runs these images; their own page is [westlake/README.md](westlake/README.md) |
