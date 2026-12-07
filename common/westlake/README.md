@@ -59,6 +59,8 @@ still failed the next call.
 | `05-launch.sh APP` | per app (6.1) | launches the app over the host's window; prints the window lines and saves a screenshot |
 | `06-managed.sh APP` | per app (7.0) | makes, signs and installs the app's own OH bundle, launches it through OH; saves a screenshot |
 | `07-round.sh TAG [FIRST [LAST]]` | corpus rounds (7.0) | the apps of a corpus, one after another as `06` launches one, with the evidence westlake-harness scores; see below |
+| `08-installer.sh` | installs Westlake's on-phone Play Store helper & boot hook |
+| `v2-apply-oh70-patches.sh` | once per OH 7.0 tree (Westlake v2) | applies the synchronized [Westlake v2 OH 7.0 patch set](../patches/westlake-v2/README.md) (`AppMgr`→`zygote` routing, BMS/dexopt/GMS, SELinux `zz_adapter_*` domains) onto `$OH_ROOT` (`--check-only` supported) |
 | `tap.sh X Y` | tests | a tap through the touchscreen's input node at screen pixel X,Y, as a finger would |
 
 `/data` is a RAM disk on this build, so `03` and `04` are repeated after each boot; nothing is written to the
