@@ -14,9 +14,12 @@ charger part only), with which pmi8998-charger binds on his two OH phones (read 
 4.3425 V is not the 6T's 4.4 V on purpose: probe writes FLOAT_VOLTAGE_CFG = (vmax - 3487500) / 7500 + 1 = 115 = 0x73,
 the float voltage the bootloader already leaves; 4.4 V would give 0x7a.
 
-Binding the charger runs smb2_init_hw and the status work, which change charging: HVDCP off, charging enabled by
-command, the charger watchdog off, input current limit by charger type (SDP 500 mA, CDP/DCP 1.5 A), and kernel
-handlers for battery over-voltage and watchdog bark. On a pool phone on a hub, charging can only get slower.
+What binding adds: smb2_init_hw (HVDCP off, charging enable, charger watchdog off, the USB51 500 mA default) already
+runs on every boot today, because it comes before power_supply_get_battery_info() in probe. Binding adds the
+FLOAT_VOLTAGE_CFG write (0x73, see above), the bat-ov / usb-plugin / usbin-icl-change / wdog-bark irqs and the
+usb-plugin wake irq, and the status work, which sets the input current limit by charger type (SDP 500 mA, CDP/DCP
+1.5 A). Note: pmi8998_fg requests the same usb-plugin hwirq without IRQF_SHARED; BATTERY_PMI8998_FG is off, keep
+it off or the second driver to probe gets -EBUSY.
 
 diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
 index 3d948bd4a..266fe3f68 100644
