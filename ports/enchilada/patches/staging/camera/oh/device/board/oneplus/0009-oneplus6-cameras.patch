@@ -15,13 +15,13 @@ not have worked if wired (Unisoc part, sensor classes and adapter, sprd codecs, 
 - modules: the camera modules are installed (modules_path_194.gni) and loaded at boot (modules.load).
 
 diff --git a/fajita/BUILD.gn b/fajita/BUILD.gn
-index f5b9e40fc97d6d1bb9fd6d4cbc2ebcefa93e90cf..8aad0ed7ed3067f443d3952dbddcbdd6226eec30 100644
+index 6cb01a25b592e8a11a835f59582f9b999676e094..8bb4c27b215abf1fe6f6e6f51160705657af5b18 100644
 --- a/fajita/BUILD.gn
 +++ b/fajita/BUILD.gn
-@@ -24,6 +24,10 @@ group("fajita_group") {
-     "test:test",
-     # "drivers/bluetooth:libbt_vendor",
+@@ -26,6 +26,10 @@ group("fajita_group") {
      "napi_module:napi_module",
+     # Westlake: its managed bundles install without a signature (westlake_bms_ext/BUILD.gn)
+     "westlake_bms_ext:westlake_bms_ext_all",
 +    # Camera HDI: board V4L2 VDI (libcamera_host_vdi_impl_1.0.z.so), its hcb configs and pipeline, and the
 +    # one-shot CAMSS media graph setup run by init (camss_setup)
 +    "camera/vdi_impl/v4l2:camera_board_vdi_impl",
@@ -1048,7 +1048,7 @@ index eb787afd1587db7a9506cb66d786dbbe6238af14..10f14fbd8189be51f4e027284e5905bc
    part_name = "qualcomm_products"
  }
 diff --git a/fajita/cfg/BUILD.gn b/fajita/cfg/BUILD.gn
-index 996619e8a47752d620e3654bd4c901ad8401c46c..7babffe6e628b786b382f3a3386114a9b53179d2 100755
+index 2720b6fc1a82664ab923a120e76b0acb9ef18d04..eb9a8eac3b9711e7cbf400370a291211d85603bf 100755
 --- a/fajita/cfg/BUILD.gn
 +++ b/fajita/cfg/BUILD.gn
 @@ -69,6 +69,13 @@ ohos_prebuilt_etc("init.insmod.sh") {
@@ -1065,7 +1065,7 @@ index 996619e8a47752d620e3654bd4c901ad8401c46c..7babffe6e628b786b382f3a3386114a9
  ohos_prebuilt_executable("modprobe") {
    source = "modprobe"
    module_install_dir = "bin"
-@@ -79,6 +86,7 @@ ohos_prebuilt_executable("modprobe") {
+@@ -90,6 +97,7 @@ ohos_prebuilt_etc("westlake.cfg") {
  
  group("init_configs") {
    deps = [
