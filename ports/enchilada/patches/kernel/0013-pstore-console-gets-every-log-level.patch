@@ -1,0 +1,125 @@
+pstore console: record every kernel message in console-ramoops, whatever console_loglevel is (D7 crash forensics).
+
+The OnePlus 6 boots with loglevel=1 (model.sh: at 4 the framebuffer console drew every kernel error and froze
+the phone). printk drops a record above console_loglevel for every console at once (console_unlock), so the
+pstore console got only emergency messages too: after a freeze, console-ramoops-0 held almost nothing of what led
+up to it.
+
+- console.h: CON_ALL_LEVELS, a console that also wants the records above console_loglevel
+- printk.c console_unlock: a record above console_loglevel is formatted when an enabled console has
+  CON_ALL_LEVELS, and call_console_drivers hands it only to those consoles; the others (fbcon/tty0) see exactly
+  what they saw before. Without such a console the old skip path is unchanged
+- pstore platform.c: the pstore console sets CON_ALL_LEVELS
+
+The ramoops region itself is the one already in the board DT (ramoops@ac300000, 4 MB, ecc 0 by kernel 0003); it is
+the node v2-r2 boots with, which gave console-ramoops-0 and dmesg-ramoops-* on c6a7330f on 2026-12-04. Checked
+against the built DTB's reserved-memory map: the nearest regions are cont_splash (0x9d400000 + 0x2400000, ends
+0x9f800000) and the rmtfs guard page at 0xf5b00000, so 0xac300000-0xac6fffff overlaps nothing.
+
+diff --git a/fs/pstore/platform.c b/fs/pstore/platform.c
+index 2f89f6e76..5e6dceafe 100644
+--- a/fs/pstore/platform.c
++++ b/fs/pstore/platform.c
+@@ -626,7 +626,11 @@ static void pstore_register_console(void)
+ 	 * Always initialize flags here since prior unregister_console()
+ 	 * calls may have changed settings (specifically CON_ENABLED).
+ 	 */
+-	pstore_console.flags = CON_PRINTBUFFER | CON_ENABLED | CON_ANYTIME;
++	/*
++	 * Every record, whatever console_loglevel says: a phone that boots with loglevel=1 (to keep
++	 * the framebuffer console quiet) still keeps its whole kernel log in console-ramoops.
++	 */
++	pstore_console.flags = CON_PRINTBUFFER | CON_ENABLED | CON_ANYTIME | CON_ALL_LEVELS;
+ 	register_console(&pstore_console);
+ }
+ 
+diff --git a/include/linux/console.h b/include/linux/console.h
+index bc2a749e6..47039d09b 100644
+--- a/include/linux/console.h
++++ b/include/linux/console.h
+@@ -137,6 +137,7 @@ static inline int con_debug_leave(void)
+ #define CON_ANYTIME	(16) /* Safe to call when cpu is offline */
+ #define CON_BRL		(32) /* Used for a braille device */
+ #define CON_EXTENDED	(64) /* Use the extended output format a la /dev/kmsg */
++#define CON_ALL_LEVELS	(128) /* Also gets records above console_loglevel (pstore) */
+ 
+ struct console {
+ 	char	name[16];
+diff --git a/kernel/printk/printk.c b/kernel/printk/printk.c
+index 17a310dcb..c505d144f 100644
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -1875,7 +1875,7 @@ static int console_trylock_spinning(void)
+  * The console_lock must be held.
+  */
+ static void call_console_drivers(const char *ext_text, size_t ext_len,
+-				 const char *text, size_t len)
++				 const char *text, size_t len, bool suppressed)
+ {
+ 	static char dropped_text[64];
+ 	size_t dropped_len = 0;
+@@ -1900,6 +1900,9 @@ static void call_console_drivers(const char *ext_text, size_t ext_len,
+ 			continue;
+ 		if (!con->write)
+ 			continue;
++		/* above console_loglevel: only the consoles that want every record */
++		if (suppressed && !(con->flags & CON_ALL_LEVELS))
++			continue;
+ 		if (!cpu_online(smp_processor_id()) &&
+ 		    !(con->flags & CON_ANYTIME))
+ 			continue;
+@@ -2136,7 +2139,7 @@ static ssize_t msg_print_ext_body(char *buf, size_t size,
+ static void console_lock_spinning_enable(void) { }
+ static int console_lock_spinning_disable_and_check(void) { return 0; }
+ static void call_console_drivers(const char *ext_text, size_t ext_len,
+-				 const char *text, size_t len) {}
++				 const char *text, size_t len, bool suppressed) {}
+ static bool suppress_message_printing(int level) { return false; }
+ 
+ #endif /* CONFIG_PRINTK */
+@@ -2424,6 +2427,18 @@ static inline int can_use_console(void)
+  *
+  * console_unlock(); may be called from any context.
+  */
++/* Is an enabled console asking for the records above console_loglevel too? console_lock held. */
++static bool all_levels_console(void)
++{
++	struct console *con;
++
++	for_each_console(con) {
++		if ((con->flags & CON_ENABLED) && (con->flags & CON_ALL_LEVELS))
++			return true;
++	}
++	return false;
++}
++
+ void console_unlock(void)
+ {
+ 	static char ext_text[CONSOLE_EXT_LOG_MAX];
+@@ -2472,6 +2487,7 @@ again:
+ 	for (;;) {
+ 		size_t ext_len = 0;
+ 		size_t len;
++		bool suppressed;
+ 
+ 		printk_safe_enter_irqsave(flags);
+ 		raw_spin_lock(&logbuf_lock);
+@@ -2484,7 +2500,8 @@ skip:
+ 			console_seq = r.info->seq;
+ 		}
+ 
+-		if (suppress_message_printing(r.info->level)) {
++		suppressed = suppress_message_printing(r.info->level);
++		if (suppressed && !all_levels_console()) {
+ 			/*
+ 			 * Skip record we have buffered and already printed
+ 			 * directly to the console when we received it, and
+@@ -2529,7 +2546,7 @@ skip:
+ 		console_lock_spinning_enable();
+ 
+ 		stop_critical_timings();	/* don't trace print latency */
+-		call_console_drivers(ext_text, ext_len, text, len);
++		call_console_drivers(ext_text, ext_len, text, len, suppressed);
+ 		start_critical_timings();
+ 
+ 		if (console_lock_spinning_disable_and_check()) {
