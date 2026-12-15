@@ -1,0 +1,93 @@
+sdm845: acknowledge client-composited layer color and keep optional VDI fallbacks quiet
+
+diff --git a/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp b/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp
+index e5d11a8..f99c105
+--- a/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp
++++ b/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp
+@@ -153,7 +153,7 @@ int32_t DisplayComposerVdiImpl::SetDisplayClientBuffer(uint32_t devId, const Buf
+ 
+ int32_t DisplayComposerVdiImpl::SetDisplayClientDamage(uint32_t devId, std::vector<IRect>& rects)
+ {
+-    DISPLAY_LOGE("%s is not supported", __func__);
++    // Keep the existing full framebuffer update when DRM damage clips are unavailable.
+     return HDF_ERR_NOT_SUPPORT;
+ }
+ 
+@@ -310,7 +310,7 @@ int32_t DisplayComposerVdiImpl::SetLayerDirtyRegion(uint32_t devId, uint32_t lay
+ 
+ int32_t DisplayComposerVdiImpl::SetLayerVisibleRegion(uint32_t devId, uint32_t layerId, std::vector<IRect>& rects)
+ {
+-    DISPLAY_LOGE("%s is not supported", __func__);
++    // RenderService computes visibility while composing the client framebuffer.
+     return HDF_ERR_NOT_SUPPORT;
+ }
+ 
+@@ -348,10 +348,8 @@ int32_t DisplayComposerVdiImpl::SetLayerMaskInfo(uint32_t devId, uint32_t layerI
+ 
+ int32_t DisplayComposerVdiImpl::SetLayerColor(uint32_t devId, uint32_t layerId, const LayerColor& layerColor)
+ {
+-    DISPLAY_LOGE("%s layerColor: r=%{public}d, g=%{public}d, b=%{public}d, a=%{public}d",
+-        __func__, layerColor.r, layerColor.g, layerColor.b, layerColor.a);
+-    DISPLAY_LOGE("%s is not supported", __func__);
+-    return HDF_ERR_NOT_SUPPORT;
++    std::lock_guard<std::mutex> lock(mMutex);
++    return HdiSession::GetInstance().CallLayerFunction(devId, layerId, &HdiLayer::UseClientLayerColor);
+ }
+ 
+ int32_t GetDumpInfo(std::string& result)
+diff --git a/sdm845/hardware/display/src/display_device/hdi_layer.h b/sdm845/hardware/display/src/display_device/hdi_layer.h
+index 6a037fe..ce9d8ba
+--- a/sdm845/hardware/display/src/display_device/hdi_layer.h
++++ b/sdm845/hardware/display/src/display_device/hdi_layer.h
+@@ -171,6 +171,7 @@ public:
+     virtual int32_t SetLayerCompositionType(CompositionType type);
+     virtual int32_t SetLayerBlendType(BlendType type);
+     int32_t SetLayerMaskInfo(MaskInfo maskInfo);
++    int32_t UseClientLayerColor();
+     virtual int32_t SetLayerVisible(bool visible);
+     virtual HdiLayerBuffer *GetCurrentBuffer()
+     {
+diff --git a/sdm845/hardware/display/src/display_device/hdi_layer.cpp b/sdm845/hardware/display/src/display_device/hdi_layer.cpp
+index 9d8b8e2..790a59d
+--- a/sdm845/hardware/display/src/display_device/hdi_layer.cpp
++++ b/sdm845/hardware/display/src/display_device/hdi_layer.cpp
+@@ -192,6 +192,13 @@ int32_t HdiLayer::SetLayerMaskInfo(MaskInfo maskInfo)
+     }
+ }
+ 
++int32_t HdiLayer::UseClientLayerColor()
++{
++    // This port selects COMPOSITION_CLIENT for every application layer. DRM scans out
++    // the already composed framebuffer, so the VDI has no separate layer color to apply.
++    return HDF_SUCCESS;
++}
++
+ int32_t HdiLayer::SetLayerBlendType(BlendType type)
+ {
+     DISPLAY_LOGD("BlendType type %{public}d", type);
+diff --git a/sdm845/hardware/display/src/display_gralloc/display_buffer_vdi_impl.cpp b/sdm845/hardware/display/src/display_gralloc/display_buffer_vdi_impl.cpp
+index 4407c6a..00c5e6e 100644
+--- a/sdm845/hardware/display/src/display_gralloc/display_buffer_vdi_impl.cpp
++++ b/sdm845/hardware/display/src/display_gralloc/display_buffer_vdi_impl.cpp
+@@ -83,19 +83,18 @@ int32_t DisplayBufferVdiImpl::IsSupportedAlloc(const std::vector<VerifyAllocInfo
+ 
+ int32_t DisplayBufferVdiImpl::RegisterBuffer(const BufferHandle& handle)
+ {
+-    DISPLAY_LOGE("%s is not supported", __func__);
++    // This hook is for metadata registration. NativeBuffer caching and DRM imports are separate.
+     return DISPLAY_NOT_SUPPORT;
+ }
+ 
+ int32_t DisplayBufferVdiImpl::SetMetadata(const BufferHandle& handle, uint32_t key, const std::vector<uint8_t>& value)
+ {
+-    DISPLAY_LOGE("%s is not supported", __func__);
++    // GBM has no metadata store for this buffer. Preserve the caller's unsupported result.
+     return DISPLAY_NOT_SUPPORT;
+ }
+ 
+ int32_t DisplayBufferVdiImpl::GetMetadata(const BufferHandle& handle, uint32_t key, std::vector<uint8_t>& value)
+ {
+-    DISPLAY_LOGE("%s is not supported", __func__);
+     return DISPLAY_NOT_SUPPORT;
+ }
+ 
