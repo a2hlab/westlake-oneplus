@@ -1,0 +1,230 @@
+Audio PnP: find the headset jack on any /dev/input/eventN and read its switch events.
+
+OH 7.0's input-event PnP thread (audio_policy) opened only /dev/input/event1..event4 and then never read them: the
+loop in AudioPnpServer::OpenAndReadInput formats audioInputEvent_, which nothing updates, gets an empty string on
+the first pass and returns. AudioAnalogHeadsetDeviceCheck had no caller. So a kernel jack (EV_SW
+SW_HEADPHONE_INSERT / SW_MICROPHONE_INSERT, as sdm845.c's "Headset Jack") never reached the audio policy, whatever
+its node number.
+
+- AudioPnpInputOpen scans /dev/input/event0..31 and keeps (up to INPUT_EVT_MAX_CNT) the nodes whose EV_SW bits have
+  SW_HEADPHONE_INSERT or SW_MICROPHONE_INSERT; others are closed. The jack's state at open (EVIOCGSW) is reported
+  first, so a headset plugged in before audio_policy starts is seen
+- AudioPnpInputPollAndRead (restored, as OH's earlier versions had it) polls those nodes and hands EV_SW events to
+  AudioAnalogHeadsetDeviceCheck
+- OpenAndReadInput waits for each event and reports it with OnPnpDeviceStatusChanged (the same EVENT_TYPE /
+  DEVICE_TYPE string as the uevent path); input events are never microphone-blocked events, so the check of the
+  socket thread's last event is dropped from this loop
+
+Harmless without a jack driver that reports: with no node carrying the switches, the thread logs it and ends, as
+before when event1..4 did not open. On the OnePlus 6 the switches arrive only with the WCD934x MBHC backport
+(kernel, round 2).
+
+diff --git a/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.cpp b/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.cpp
+index f084dc8..3bed85a 100644
+--- a/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.cpp
++++ b/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.cpp
+@@ -18,10 +18,15 @@
+ 
+ #include "audio_input_thread.h"
+ 
++#include <cerrno>
++#include <climits>
+ #include <fcntl.h>
+ #include <poll.h>
++#include <sys/ioctl.h>
+ #include <unistd.h>
+ 
++#include "securec.h"
++
+ #include "audio_errors.h"
+ #include "audio_policy_log.h"
+ 
+@@ -59,24 +64,76 @@ int32_t AudioInputThread::AudioAnalogHeadsetDeviceCheck(input_event evt)
+     return SUCCESS;
+ }
+ 
++constexpr uint32_t LONG_BITS = sizeof(unsigned long) * 8;
++
++static bool TestBit(const unsigned long *bits, uint32_t bit)
++{
++    return ((bits[bit / LONG_BITS] >> (bit % LONG_BITS)) & 1UL) != 0;
++}
++
++// An input node is a jack when it reports the headphone or the microphone insert switch.
++static bool IsJackInputNode(int32_t fd)
++{
++    unsigned long evBits[(EV_MAX / LONG_BITS) + 1] = {0};
++    unsigned long swBits[(SW_MAX / LONG_BITS) + 1] = {0};
++    if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0 || !TestBit(evBits, EV_SW)) {
++        return false;
++    }
++    if (ioctl(fd, EVIOCGBIT(EV_SW, sizeof(swBits)), swBits) < 0) {
++        return false;
++    }
++    return TestBit(swBits, SW_HEADPHONE_INSERT) || TestBit(swBits, SW_MICROPHONE_INSERT);
++}
++
++// The jack's state at open: a headset plugged in before the service started sends no event.
++static bool g_initialPending = false;
++static AudioEvent g_initialEvent = {
++    .eventType = AUDIO_EVENT_UNKNOWN,
++    .deviceType = AUDIO_DEVICE_UNKNOWN,
++};
++
++static void RecordInitialJackState(int32_t fd)
++{
++    unsigned long swState[(SW_MAX / LONG_BITS) + 1] = {0};
++    if (g_initialPending || ioctl(fd, EVIOCGSW(sizeof(swState)), swState) < 0) {
++        return;
++    }
++    if (TestBit(swState, SW_MICROPHONE_INSERT)) {
++        g_initialEvent.deviceType = AUDIO_HEADSET;
++    } else if (TestBit(swState, SW_HEADPHONE_INSERT)) {
++        g_initialEvent.deviceType = AUDIO_HEADPHONE;
++    } else {
++        return;
++    }
++    g_initialEvent.eventType = AUDIO_DEVICE_ADD;
++    g_initialPending = true;
++}
++
++// Every /dev/input/eventN with a jack switch, not only event1..event4: the node number depends on probe order (on
++// the OnePlus 6 the jack is one of five input devices).
+ int32_t AudioInputThread::AudioPnpInputOpen()
+ {
+-    int32_t num;
+     int32_t fdNum = 0;
+-    const char *devices[INPUT_EVT_MAX_CNT] = {
+-        "/dev/input/event1",
+-        "/dev/input/event2",
+-        "/dev/input/event3",
+-        "/dev/input/event4"
+-    };
+-
+-    for (num = 0; num < INPUT_EVT_MAX_CNT; num++) {
+-        g_fdSets[fdNum].fd = open(devices[num], O_RDONLY);
+-        if (g_fdSets[fdNum].fd < 0) {
+-            AUDIO_ERR_LOG("[open] %{public}s failed!, fd %{public}d, errno: %{public}d",
+-                devices[num], g_fdSets[fdNum].fd, errno);
++    char path[PATH_MAX] = {0};
++
++    for (int32_t num = 0; num < INPUT_EVT_SCAN_CNT && fdNum < INPUT_EVT_MAX_CNT; num++) {
++        if (snprintf_s(path, sizeof(path), sizeof(path) - 1, "/dev/input/event%d", num) < 0) {
+             continue;
+         }
++        int32_t fd = open(path, O_RDONLY | O_CLOEXEC);
++        if (fd < 0) {
++            if (errno != ENOENT) {
++                AUDIO_ERR_LOG("[open] %{public}s failed!, errno: %{public}d", path, errno);
++            }
++            continue;
++        }
++        if (!IsJackInputNode(fd)) {
++            close(fd);
++            continue;
++        }
++        AUDIO_INFO_LOG("[open] %{public}s: jack switch", path);
++        RecordInitialJackState(fd);
++        g_fdSets[fdNum].fd = fd;
+         g_fdSets[fdNum].events = POLLIN;
+         fdNum++;
+     }
+@@ -84,5 +141,36 @@ int32_t AudioInputThread::AudioPnpInputOpen()
+ 
+     return (fdNum == 0) ? ERROR : SUCCESS;
+ }
++
++// Blocks until a jack switch event; SUCCESS once audioInputEvent_ holds it.
++int32_t AudioInputThread::AudioPnpInputPollAndRead()
++{
++    if (g_initialPending) {
++        g_initialPending = false;
++        audioInputEvent_.eventType = g_initialEvent.eventType;
++        audioInputEvent_.deviceType = g_initialEvent.deviceType;
++        AUDIO_INFO_LOG("jack inserted at open: device type %{public}u", audioInputEvent_.deviceType);
++        return SUCCESS;
++    }
++    int32_t ret = poll(g_fdSets, static_cast<nfds_t>(g_inputDevCnt), -1);
++    if (ret <= 0) {
++        AUDIO_ERR_LOG("[poll] failed, ret %{public}d, errno: %{public}d", ret, errno);
++        return ERROR;
++    }
++    for (int32_t i = 0; i < g_inputDevCnt; i++) {
++        if ((static_cast<uint32_t>(g_fdSets[i].revents) & POLLIN) == 0) {
++            continue;
++        }
++        input_event evt;
++        if (read(g_fdSets[i].fd, &evt, sizeof(evt)) != static_cast<ssize_t>(sizeof(evt))) {
++            AUDIO_ERR_LOG("[read] failed, errno: %{public}d", errno);
++            continue;
++        }
++        if (evt.type == EV_SW && AudioAnalogHeadsetDeviceCheck(evt) == SUCCESS) {
++            return SUCCESS;
++        }
++    }
++    return ERROR;
++}
+ } // namespace AudioStandard
+ } // namespace OHOS
+\ No newline at end of file
+diff --git a/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.h b/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.h
+index 1eafba1..897c6a7 100644
+--- a/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.h
++++ b/services/audio_policy/server/domain/device/src/pnp/audio_input_thread.h
+@@ -29,6 +29,7 @@ using namespace std;
+ class AudioInputThread {
+ public:
+     static int32_t AudioPnpInputOpen();
++    static int32_t AudioPnpInputPollAndRead();
+     static AudioEvent audioInputEvent_;
+ 
+ private:
+diff --git a/services/audio_policy/server/domain/device/src/pnp/audio_pnp_param.h b/services/audio_policy/server/domain/device/src/pnp/audio_pnp_param.h
+index 0c03e77..8a36ef5 100644
+--- a/services/audio_policy/server/domain/device/src/pnp/audio_pnp_param.h
++++ b/services/audio_policy/server/domain/device/src/pnp/audio_pnp_param.h
+@@ -26,6 +26,8 @@
+ #define AUDIO_DEVICE_WAIT_USB_EVENT_UPDATE 100
+ 
+ #define INPUT_EVT_MAX_CNT       4
++#define INPUT_EVT_SCAN_CNT      32   /* /dev/input/event0..31 are checked for a jack switch */
++#define INPUT_EVT_RETRY_MS      100  /* after a failed poll or read of the jack nodes */
+ #define MOVE_NUM 16
+ #define REMOVE_AUDIO_DEVICE '0'
+ #define SWITCH_STATE_PATH    "/sys/class/switch/h2w/state"
+diff --git a/services/audio_policy/server/domain/device/src/pnp/audio_pnp_server.cpp b/services/audio_policy/server/domain/device/src/pnp/audio_pnp_server.cpp
+index 518dab0..a628d7c 100644
+--- a/services/audio_policy/server/domain/device/src/pnp/audio_pnp_server.cpp
++++ b/services/audio_policy/server/domain/device/src/pnp/audio_pnp_server.cpp
+@@ -126,21 +126,24 @@ void MicrophoneBlocked::OnMicrophoneBlocked(const std::string &info, AudioPnpSer
+ 
+ void AudioPnpServer::OpenAndReadInput()
+ {
+-    int32_t ret = -1;
+     int32_t status = AudioInputThread::AudioPnpInputOpen();
+     if (status != SUCCESS) {
++        AUDIO_INFO_LOG("no input node with a jack switch");
+         return;
+     }
+ 
++    // Wait for each jack switch event (the 7.0 loop never read the nodes and returned on the first, empty, event).
++    // Input events are plug events only: the microphone-blocked events come from the uevent socket.
+     do {
++        if (AudioInputThread::AudioPnpInputPollAndRead() != SUCCESS) {
++            OsalMSleep(INPUT_EVT_RETRY_MS);
++            continue;
++        }
+         eventInfo_ = GetAudioEventInfo(AudioInputThread::audioInputEvent_);
+-        CHECK_AND_RETURN_LOG(!eventInfo_.empty(), "invalid input info");
+-        if (AudioSocketThread::audioSocketEvent_.eventType == PNP_EVENT_MIC_BLOCKED ||
+-            AudioSocketThread::audioSocketEvent_.eventType == PNP_EVENT_MIC_UNBLOCKED) {
+-            MicrophoneBlocked::GetInstance().OnMicrophoneBlocked(eventInfo_, GetAudioPnpServer());
+-        } else {
+-            OnPnpDeviceStatusChanged(eventInfo_);
++        if (eventInfo_.empty()) {
++            continue;
+         }
++        OnPnpDeviceStatusChanged(eventInfo_);
+     } while (g_inputRunThread);
+     return;
+ }
