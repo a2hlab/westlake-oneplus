@@ -1,5 +1,6 @@
 vendor: persist.oh.drv.suspend_gate.allow_westlake=false, the one switch for board 0011's suspend gate on Westlake /
-unified-r1 phones (default: keep no_suspend there). Enable without a rebuild: param set ... true (root shell) + reboot.
+unified-r1 phones (default: keep no_suspend there). Enable without a rebuild: param set ... true (root shell) + reboot
+(persist params live on /data: needs the ohdata partition).
 
 diff --git a/fajita/etc/para/hardware_fajita.para b/fajita/etc/para/hardware_fajita.para
 index aad83bf..1ad329e 100644
@@ -12,5 +13,5 @@ index aad83bf..1ad329e 100644
 +
 +# board suspend-gate.sh (D6): on a Westlake / unified-r1 phone keep the boot-time wake lock no_suspend unless this is
 +# true. Persistent: `param set persist.oh.drv.suspend_gate.allow_westlake true` (root shell; root:root:0774) + reboot
-+# enables it without a rebuild.
++# enables it without a rebuild; it persists only on the ohdata partition (check with param get before the reboot).
 +persist.oh.drv.suspend_gate.allow_westlake=false

@@ -25,11 +25,22 @@ releases it (write no_suspend to /sys/power/wake_unlock) only if:
 Anything else (no charger: boot image without 0014; no source: without 0012; unreadable online; plugged with the
 source inactive) keeps no_suspend. The release is covered by a 15 s timed lock ("suspend_gate"), so there is no
 instant with neither lock nor held source; right after it, a plugged phone whose source is not active takes the lock
-again (also if it was unplugged meanwhile: round 2 keeps the lock then). Then the script keeps watching for the rest of the boot: plugged (online=1) with the source not held at 2
-checks 5 s apart -> no_suspend taken again, logged, done. This covers kernel 0012's remaining holes (the hold comes only
-from a status-work run; usbin-icl-change does not re-run it; a later 0 read relaxes it), until the round-3 kernel fix.
-Known limits: the window between checks (<= 10 s) and the shared lock name (the release also drops a no_suspend that
-someone took by hand in the same seconds). The service runs as u:r:su:s0 like westlake_boot. Every decision is logged
+again (also if it was unplugged meanwhile: round 2 keeps the lock then). Then the script watches for the rest of the
+boot (v4, pre-review): while plugged with the source held it renews a 12 s timed lock "suspend_gate" every 5 s, so the
+time between two checks is always covered and the phone never depends on the source alone while a check is pending
+(in OH SLEEP the suspend loop runs constantly). The first check that finds USB power without the source held (kernel
+0012's remaining holes: the hold comes only from a status-work run; usbin-icl-change does not re-run it; a later 0 read
+relaxes it; round-3 kernel fix pending), or no USB power / an unreadable online (round 2 never suspends unpowered),
+takes no_suspend again while the timed lock is still valid, logs it with the number of good checks, and stops. A false
+miss only ends the release for this boot. So in round 2 a plugged phone is always held by a lock the script controls
+plus the charger source; the device proof checks from the log that the source alone stayed held (no re-take).
+Every re-take writes a plain suspend_gate first (no new wakelock node, so no ENOSPC under PM_WAKELOCKS_GC) and then
+no_suspend; the release counts only if the lock list shows suspend_gate. Known limits: if the script dies, the timed
+lock lapses within 12 s and the source alone holds a plugged phone (the round-3 design; the proof pings hdc); the
+shared lock name (the release also drops a no_suspend that someone took by hand, or westlake-boot.sh took with
+allow_westlake=true, in the same seconds; Westlake should take its own lock name in its follow-up); the switch persists
+only with the ohdata partition (persist params live on /data; on the tmpfs /data fallback it resets at boot).
+The service runs as u:r:su:s0 like westlake_boot. Every decision is logged
 to /dev/kmsg as "suspend-gate: ...".
 
 Release manifest: suspend needs a boot image >= r1e (kernel 0012 + 0014, battery node). On older kernels (v2-r2,
@@ -99,21 +110,32 @@ index 32de109..005d691 100755
  }
 diff --git a/fajita/cfg/suspend-gate.sh b/fajita/cfg/suspend-gate.sh
 new file mode 100644
-index 0000000..8734fcf
+index 0000000..9da174b
 --- /dev/null
 +++ b/fajita/cfg/suspend-gate.sh
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,119 @@
 +#!/system/bin/sh
 +# Releases the boot-time wake lock no_suspend (init.fajita.cfg, init job) only when the pmi8998 charger can keep a
 +# plugged phone awake by itself (kernel 0012 + 0014: its wakeup source c440000.spmi:pmic@2:charger@1000 is held while
 +# USB power is present). Anything else keeps no_suspend, so a vendor image paired with an older boot image (no battery
 +# node, no charger source) behaves exactly as before. Round 2 releases only on a plugged boot with the source held, then
-+# watches: plugged with the source not held for 10 s -> no_suspend again. Started once by init at
-+# bootevent.boot.completed. Every decision goes to /dev/kmsg as "suspend-gate: ...".
++# watches: a 12 s timed lock renewed every 5 s while plugged with the source held; the first miss or any unplug -> no_suspend again.
++# Started once by init at bootevent.boot.completed. Every decision goes to /dev/kmsg as "suspend-gate: ...".
 +PATH=/system/bin:/bin
 +log() { echo "suspend-gate: $*" > /dev/kmsg; }
 +keep() { log "keep no_suspend: $*"; exit 0; }
 +psy=/sys/class/power_supply/pmi8998-charger
++# take the lock again: first suspend_gate as a plain (permanent) lock, which needs no new wakelock node (with
++# PM_WAKELOCKS_GC an idle no_suspend node may have been freed, and re-creating it fails with ENOSPC past 100 locks),
++# then no_suspend; log if neither is listed afterwards
++retake() {
++    echo suspend_gate 2>/dev/null > /sys/power/wake_lock
++    echo no_suspend 2>/dev/null > /sys/power/wake_lock
++    case " $(cat /sys/power/wake_lock 2>/dev/null) " in
++        *" no_suspend "*|*" suspend_gate "*) ;;
++        *) log "WARNING: neither no_suspend nor suspend_gate is listed in /sys/power/wake_lock after the re-take" ;;
++    esac
++}
 +
 +# the charger's own wakeup source (0012), not the power-supply core's transient pmi8998-charger source
 +src_dir() {
@@ -164,33 +186,50 @@ index 0000000..8734fcf
 +esac
 +
 +# a 15 s timed hold covers the release and the re-check, so there is no instant with neither lock nor held source
-+echo "suspend_gate 15000000000" > /sys/power/wake_lock 2>/dev/null || keep "could not take the 15 s timed lock suspend_gate"
-+echo no_suspend > /sys/power/wake_unlock 2>/dev/null
++echo "suspend_gate 15000000000" 2>/dev/null > /sys/power/wake_lock || keep "could not take the 15 s timed lock suspend_gate"
++echo no_suspend 2>/dev/null > /sys/power/wake_unlock
 +# still plugged with the source held, or the lock goes back (an unplug during the release keeps the round-2 rule)
 +now=$(cat "$psy/online" 2>/dev/null)
 +if [ "$now" != 1 ] || ! held "$w"; then
-+    echo no_suspend > /sys/power/wake_lock
++    retake
 +    keep "state changed during the release (online=$now, source held: $(held "$w" && echo yes || echo no)); lock taken again"
 +fi
-+case " $(cat /sys/power/wake_lock 2>/dev/null) " in
++# the release counts only if the lock list is readable, lacks no_suspend and shows the timed lock suspend_gate
++locks=" $(cat /sys/power/wake_lock 2>/dev/null) "
++case "$locks" in
 +    *" no_suspend "*) keep "release failed: no_suspend still listed" ;;
++    *" suspend_gate "*) ;;
++    *) retake; keep "cannot confirm the timed lock suspend_gate (wake_lock read:$locks); lock taken again" ;;
 +esac
 +log "released no_suspend (online=$online, $(cat "$w/name") active_time_ms=$(cat "$w/active_time_ms"))"
 +
-+# watch for the rest of the boot: USB power present (online=1) but the charger source not held (kernel 0012 holds
-+# only from a status-work run, a later 0 read relaxes it; round-3 kernel fix pending) -> take no_suspend again, stop.
-+# The source turns active in the same ms it is taken, so a miss must repeat 2 checks (10 s) in a row.
-+miss=0
++# Watch for the rest of the boot. While plugged with the source held, a 12 s timed lock is renewed every 5 s, so the
++# time between two checks is always covered and the phone never depends on the source alone while the next check is
++# pending (v3 pre-review: in OH SLEEP the suspend loop would freeze the phone before a 2-miss check could act).
++# The first check that finds USB power without the source held (kernel 0012 holds only from a status-work run and a
++# later 0 read relaxes it; round-3 kernel fix pending), or no USB power / an unreadable online (round 2 keeps the
++# lock without USB power: resume and plug-in wake on 7.0.0.39 are unproven), takes no_suspend again while the timed
++# lock is still valid, and stops. A false miss only ends the release for this boot (fail-safe).
++# Known exception: if this script dies, the timed lock lapses within 12 s and the charger source alone keeps a
++# plugged phone awake (the round-3 design); the device proof pings hdc every 60 s to catch it.
++n=0
 +while :; do
-+    sleep 5
-+    if [ "$(cat "$psy/online" 2>/dev/null)" = 1 ] && ! held "$w"; then
-+        miss=$((miss + 1))
-+        if [ $miss -ge 2 ]; then
-+            echo no_suspend > /sys/power/wake_lock
-+            log "plugged but $(cat "$w/name") not held for 10 s: no_suspend taken again for this boot"
-+            exit 0
++    on=$(cat "$psy/online" 2>/dev/null)
++    if [ "$on" = 1 ] && held "$w"; then
++        if ! echo "suspend_gate 12000000000" 2>/dev/null > /sys/power/wake_lock; then
++            retake
++            keep "could not renew the timed lock suspend_gate after $n checks; lock taken again for this boot"
 +        fi
-+    else
-+        miss=0
++        n=$((n + 1))
++        sleep 5 || { retake; keep "sleep failed after $n checks; lock taken again for this boot"; }
++        continue
 +    fi
++    retake
++    if [ "$on" = 1 ]; then
++        why="plugged but $(cat "$w/name") not held"
++    else
++        why="USB power gone or unreadable (online='$on')"
++    fi
++    log "$why after $n checks: no_suspend taken again for this boot"
++    exit 0
 +done
