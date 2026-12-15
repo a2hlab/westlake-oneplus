@@ -1,0 +1,192 @@
+Output routes per pin in the OnePlus 6 render hooks: the earpiece and the wired headset/headphones on the WCD9340,
+the speaker for every other pin (0005 put every output pin on the speaker).
+
+- PIN_OUT_HEADSET / PIN_OUT_HEADPHONE: MultiMedia1 -> SLIMBUS_0_RX -> SLIM RX0/RX1 (AIF1_PB) -> RX INT1_2/INT2_2
+  (RX0/RX1) -> DEM CLSH_DSM_OUT -> HPHL/HPHR, as the db845c's UCM "Headphones"; RX INT0_2 to ZERO
+- PIN_OUT_EARPIECE: SLIM RX0 -> RX INT0_2 (RX0) -> RX INT0 DEM -> EAR PA -> EAR; RX INT1_2/INT2_2 to ZERO
+- the new back end goes on before the old one goes off, so MultiMedia1 always has one (prepare fails without);
+  a failed write on the WCD path falls back to the speaker. Names are from this kernel's wcd934x.c/q6routing.c
+  (DAPM muxes expose the widget name) and are still to be read on a phone (amixer controls)
+- UpdateRouter is now hooked: with the policy's updateRouteSupport (vendor/oneplus 0007), OH's device switch reaches
+  the hooks through AudioAdapterUpdateAudioRoute -> AUDIODRV_CTL_IOCTL_UPDATE_ROUTER; Start and SelectScene apply the
+  render's current pins too. A PIN_NONE call keeps the last pin
+- no change to volume (the amplifier's "Speaker Volume"; HPH/EAR gains stay at the codec's reset values) or capture
+  (the headset microphone needs jack detection first, MBHC: round 2)
+
+Without MBHC (kernel, round 2) no plug event reaches OH, so the headset route is used only when a device switch is
+forced (e.g. a test app selecting the device); the earpiece by OH's communication scenes.
+
+diff --git a/fajita/audio_alsa/common.h b/fajita/audio_alsa/common.h
+index a08bb6c..c67453f 100755
+--- a/fajita/audio_alsa/common.h
++++ b/fajita/audio_alsa/common.h
+@@ -29,6 +29,26 @@
+ #define     SND_ELEM_MIC_ROUTE              "MultiMedia2 Mixer SLIMBUS_0_TX"
+ #define     SND_ELEM_MIC_VOL                "ADC3 Volume"
+ #define     SND_MIC_VOL_DEFAULT             "12"
++/*
++ * Earpiece and wired headset: the WCD9340 over SLIMbus RX (MultiMedia1 -> SLIMBUS_0_RX -> AIF1_PB). The earpiece is
++ * WCD9340 EAR (interpolator 0), the headset HPHL/HPHR (interpolators 1 and 2). Names as in this kernel's wcd934x.c
++ * and q6routing.c (DAPM mux controls carry the widget name).
++ */
++#define     SND_ELEM_SLIM_ROUTE             "SLIMBUS_0_RX Audio Mixer MultiMedia1"
++#define     SND_ELEM_SLIM_RX0               "SLIM RX0 MUX"
++#define     SND_ELEM_SLIM_RX1               "SLIM RX1 MUX"
++#define     SND_ELEM_INT0_MIX               "RX INT0_2 MUX"      /* EAR */
++#define     SND_ELEM_INT1_MIX               "RX INT1_2 MUX"      /* HPHL */
++#define     SND_ELEM_INT2_MIX               "RX INT2_2 MUX"      /* HPHR */
++#define     SND_ELEM_INT0_DEM               "RX INT0 DEM MUX"
++#define     SND_ELEM_INT1_DEM               "RX INT1 DEM MUX"
++#define     SND_ELEM_INT2_DEM               "RX INT2 DEM MUX"
++#define     SND_SLIM_AIF1_PB                "AIF1_PB"
++#define     SND_SLIM_ZERO                   "ZERO"
++#define     SND_INT_RX0                     "RX0"
++#define     SND_INT_RX1                     "RX1"
++#define     SND_INT_ZERO                    "ZERO"
++#define     SND_DEM_CLSH                    "CLSH_DSM_OUT"
+ #define     SND_SWITCH_ON                   "1"
+ #define     SND_SWITCH_OFF                  "0"
+ #define     SND_DEFAULT_PCM_DEV             (-1)   /* the card's first PCM device: hw:0,0, MultiMedia1 */
+diff --git a/fajita/audio_alsa/vendor_render.c b/fajita/audio_alsa/vendor_render.c
+index bfef987..a371b0c 100755
+--- a/fajita/audio_alsa/vendor_render.c
++++ b/fajita/audio_alsa/vendor_render.c
+@@ -13,8 +13,8 @@
+  * limitations under the License.
+  */
+ 
+-/* OnePlus 6 render hooks (OH 7.0 ALSA adapter): the speaker, see common.h. Based on the rk3568 board's file, with
+- * the hook signatures of OH 7.0's ALSA adapter (alsa_snd_render.h). */
++/* OnePlus 6 render hooks (OH 7.0 ALSA adapter): the speaker, the earpiece and the wired headset, see common.h.
++ * Based on the rk3568 board's file, with the hook signatures of OH 7.0's ALSA adapter (alsa_snd_render.h). */
+ 
+ #include "alsa_snd_render.h"
+ #include "common.h"
+@@ -45,13 +45,86 @@ static int32_t WriteElement(struct AlsaSoundCard *cardIns, const char *name, con
+     return ret;
+ }
+ 
++struct RouteStep {
++    const char *name;
++    const char *value;
++    bool required;   /* a failed required write abandons the route for the speaker */
++};
++
++/* WCD9340 HPHL/HPHR: SLIMbus RX0/RX1 into interpolators 1 and 2 (as the db845c's UCM "Headphones"); EAR off */
++static const struct RouteStep g_headsetRoute[] = {
++    { SND_ELEM_SLIM_RX0, SND_SLIM_AIF1_PB, true },
++    { SND_ELEM_SLIM_RX1, SND_SLIM_AIF1_PB, true },
++    { SND_ELEM_INT1_MIX, SND_INT_RX0, true },
++    { SND_ELEM_INT2_MIX, SND_INT_RX1, true },
++    { SND_ELEM_INT1_DEM, SND_DEM_CLSH, true },
++    { SND_ELEM_INT2_DEM, SND_DEM_CLSH, true },
++    { SND_ELEM_INT0_MIX, SND_INT_ZERO, false },
++};
++
++/* WCD9340 EAR: SLIMbus RX0 into interpolator 0; HPHL/HPHR off */
++static const struct RouteStep g_earpieceRoute[] = {
++    { SND_ELEM_SLIM_RX0, SND_SLIM_AIF1_PB, true },
++    { SND_ELEM_INT0_MIX, SND_INT_RX0, true },
++    { SND_ELEM_INT0_DEM, SND_DEM_CLSH, true },
++    { SND_ELEM_INT1_MIX, SND_INT_ZERO, false },
++    { SND_ELEM_INT2_MIX, SND_INT_ZERO, false },
++};
++
++/*
++ * One back end per output pin: the speaker (QUAT_MI2S_RX, today's path) for every pin but the headset, headphone
++ * and earpiece pins, which go to SLIMBUS_0_RX. The new back end is switched on before the old one is switched off,
++ * so the front end always has one (prepare fails without). Any failure falls back to the speaker.
++ */
++static int32_t ApplyOutputRoute(struct AlsaSoundCard *cardIns, enum AudioPortPin pins)
++{
++    const struct RouteStep *steps = NULL;
++    size_t count = 0;
++    if (pins == PIN_OUT_HEADSET || pins == PIN_OUT_HEADPHONE) {
++        steps = g_headsetRoute;
++        count = sizeof(g_headsetRoute) / sizeof(g_headsetRoute[0]);
++    } else if (pins == PIN_OUT_EARPIECE) {
++        steps = g_earpieceRoute;
++        count = sizeof(g_earpieceRoute) / sizeof(g_earpieceRoute[0]);
++    }
++    if (steps != NULL) {
++        bool ok = true;
++        for (size_t i = 0; i < count && ok; i++) {
++            if (WriteElement(cardIns, steps[i].name, steps[i].value) != HDF_SUCCESS && steps[i].required) {
++                ok = false;
++            }
++        }
++        if (ok && WriteElement(cardIns, SND_ELEM_SLIM_ROUTE, SND_SWITCH_ON) == HDF_SUCCESS) {
++            (void)WriteElement(cardIns, SND_ELEM_SPEAKER_ROUTE, SND_SWITCH_OFF);
++            AUDIO_FUNC_LOGI("output route: pin 0x%{public}x on SLIMBUS_0_RX", pins);
++            return HDF_SUCCESS;
++        }
++        AUDIO_FUNC_LOGE("output route: pin 0x%{public}x failed, speaker instead", pins);
++    }
++    int32_t ret = WriteElement(cardIns, SND_ELEM_SPEAKER_ROUTE, SND_SWITCH_ON);
++    if (ret == HDF_SUCCESS) {
++        (void)WriteElement(cardIns, SND_ELEM_SLIM_ROUTE, SND_SWITCH_OFF);
++    }
++    AUDIO_FUNC_LOGI("output route: pin 0x%{public}x on the speaker", pins);
++    return ret;
++}
++
++/* The pins of a call that carries them (the render's parameters follow route updates), else the last ones seen */
++static enum AudioPortPin RoutePins(struct AlsaRender *renderIns, const struct AudioHwRenderParam *handleData)
++{
++    if (handleData != NULL && handleData->renderMode.hwInfo.deviceDescript.pins != PIN_NONE) {
++        renderIns->descPins = handleData->renderMode.hwInfo.deviceDescript.pins;
++    }
++    return renderIns->descPins;
++}
++
+ static int32_t RenderInitImpl(struct AlsaRender *renderIns)
+ {
+     CHECK_NULL_PTR_RETURN_DEFAULT(renderIns);
+     /* the route goes in before the adapter's snd_pcm_hw_params, which also prepares the stream: a front end with
+      * no route fails prepare ("ASoC: no backend DAIs enabled for MultiMedia1"). It stays on: DAPM powers the path
+-     * only while a stream runs */
+-    (void)WriteElement((struct AlsaSoundCard *)renderIns, SND_ELEM_SPEAKER_ROUTE, SND_SWITCH_ON);
++     * only while a stream runs. A new render has no pins yet (the speaker); Start applies the render's own */
++    (void)ApplyOutputRoute((struct AlsaSoundCard *)renderIns, renderIns->descPins);
+     if (renderIns->priData != NULL) {
+         return HDF_SUCCESS;
+     }
+@@ -71,8 +144,16 @@ static int32_t RenderSelectSceneImpl(struct AlsaRender *renderIns, const struct
+ {
+     CHECK_NULL_PTR_RETURN_DEFAULT(renderIns);
+     CHECK_NULL_PTR_RETURN_DEFAULT(handleData);
+-    renderIns->descPins = handleData->renderMode.hwInfo.deviceDescript.pins;
+-    return HDF_SUCCESS;
++    return ApplyOutputRoute((struct AlsaSoundCard *)renderIns, RoutePins(renderIns, handleData));
++}
++
++/* OH's route update (policy updateRouteSupport, vendor/oneplus 0007): the adapter puts the new device's pin into
++ * the render's parameters and calls this */
++static int32_t RenderUpdateRouterImpl(struct AlsaRender *renderIns, const struct AudioHwRenderParam *handleData)
++{
++    CHECK_NULL_PTR_RETURN_DEFAULT(renderIns);
++    CHECK_NULL_PTR_RETURN_DEFAULT(handleData);
++    return ApplyOutputRoute((struct AlsaSoundCard *)renderIns, RoutePins(renderIns, handleData));
+ }
+ 
+ static int32_t RenderGetVolThresholdImpl(struct AlsaRender *renderIns, long *volMin, long *volMax)
+@@ -152,10 +233,8 @@ static int32_t RenderSetMuteImpl(struct AlsaRender *renderIns, bool muteFlag)
+ 
+ static int32_t RenderStartImpl(struct AlsaRender *renderIns, const struct AudioHwRenderParam *handleData)
+ {
+-    (void)handleData;
+     CHECK_NULL_PTR_RETURN_DEFAULT(renderIns);
+-    /* the speaker for every output pin: the headset path (WCD9340) is not set up yet */
+-    return WriteElement((struct AlsaSoundCard *)renderIns, SND_ELEM_SPEAKER_ROUTE, SND_SWITCH_ON);
++    return ApplyOutputRoute((struct AlsaSoundCard *)renderIns, RoutePins(renderIns, handleData));
+ }
+ 
+ static int32_t RenderStopImpl(struct AlsaRender *renderIns)
+@@ -201,6 +280,7 @@ int32_t RenderOverrideFunc(struct AlsaRender *renderIns)
+     if (cardIns->cardType == SND_CARD_PRIMARY) {
+         renderIns->Init = RenderInitImpl;
+         renderIns->SelectScene = RenderSelectSceneImpl;
++        renderIns->UpdateRouter = RenderUpdateRouterImpl;
+         renderIns->Start = RenderStartImpl;
+         renderIns->Stop = RenderStopImpl;
+         renderIns->GetVolThreshold = RenderGetVolThresholdImpl;

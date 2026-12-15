@@ -1,0 +1,40 @@
+Audio policy: the earpiece as an output device of the primary pipe, and OH's route updates to the HDI.
+
+- Earpiece_Out (DEVICE_TYPE_EARPIECE, PIN_OUT_EARPIECE) in the devices and in primary_output's supportDevices, as
+  the 7.0 tree's vendor/revoview/wukong100 lists it. OH selects it for communication scenes (VoIP); board 0009
+  routes it to the WCD9340 EAR output
+- updateRouteSupport true, as wukong100: with false, OH's audio core never calls UpdateOutputRoute on a device
+  switch, so the HDI (and the board's hooks) never learn the new pin and every device plays on the speaker.
+  The route update goes through the primary HDI's path selection with audio_paths.json, which is byte-identical
+  to wukong100's (an ALSA-mode product with updateRouteSupport true)
+
+diff --git a/fajita/hals/audio/config/arm64/audio_policy_config.xml b/fajita/hals/audio/config/arm64/audio_policy_config.xml
+index c9f2ab8..7fcf715 100644
+--- a/fajita/hals/audio/config/arm64/audio_policy_config.xml
++++ b/fajita/hals/audio/config/arm64/audio_policy_config.xml
+@@ -19,7 +19,7 @@
+                 <pipe name="primary_output" role="output">
+                     <paProp lib="libmodule-hdi-sink.z.so" role="sink" fixed_latency="1" render_in_idle_state="1" moduleName="Speaker"/>
+                     <streamProps>
+-                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" bufferSize="3840" supportDevices="Speaker_Out, Wired_Headset_Out, Wired_Headphones_Out"/>
++                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" bufferSize="3840" supportDevices="Speaker_Out, Wired_Headset_Out, Wired_Headphones_Out, Earpiece_Out"/>
+                     </streamProps>
+                     <attributes>
+                         <attribute name="preload" value="true"/>
+@@ -40,6 +40,7 @@
+                 <device name="Speaker_Out" type="DEVICE_TYPE_SPEAKER" pin="PIN_OUT_SPEAKER" role="output" supportPipes="primary_output"/>
+                 <device name="Wired_Headset_Out" type="DEVICE_TYPE_WIRED_HEADSET" pin="PIN_OUT_HEADSET" role="output" supportPipes="primary_output"/>
+                 <device name="Wired_Headphones_Out" type="DEVICE_TYPE_WIRED_HEADPHONES" pin="PIN_OUT_HEADPHONE" role="output" supportPipes="primary_output"/>
++                <device name="Earpiece_Out" type="DEVICE_TYPE_EARPIECE" pin="PIN_OUT_EARPIECE" role="output" supportPipes="primary_output"/>
+                 <device name="Builtin_Mic_In" type="DEVICE_TYPE_MIC" pin="PIN_IN_MIC" role="input" supportPipes="primary_input"/>
+                 <device name="Wired_Headset_In" type="DEVICE_TYPE_WIRED_HEADSET" pin="PIN_IN_HS_MIC" role="input" supportPipes="primary_input"/>
+             </devices>
+@@ -106,7 +107,7 @@
+     <globalConfigs>
+         <defaultOutput adapter="primary" pipe="primary_output" device="Speaker"/>
+         <commonConfigs>
+-            <attribute name="updateRouteSupport" value="false"/>
++            <attribute name="updateRouteSupport" value="true"/>
+             <attribute name="maxRendereres" value="128"/>
+             <attribute name="maxCapturers" value="16"/>
+         </commonConfigs>
