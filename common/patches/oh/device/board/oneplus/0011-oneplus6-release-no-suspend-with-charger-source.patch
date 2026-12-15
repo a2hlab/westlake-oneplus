@@ -20,12 +20,12 @@ releases it (write no_suspend to /sys/power/wake_unlock) only if:
   image has none), a /proc/mounts entry on /system/android. Detected and the switch is not "true" -> keep
   ("keep no_suspend: (westlake, allow_westlake=false; found: ...)"). Detection that cannot be done (/proc/mounts
   unreadable, /data not mounted, no /data/local/tmp) -> keep. Enable later without a rebuild:
-  `param set persist.oh.drv.suspend_gate.allow_westlake true` + reboot (westlake-boot.sh still takes the lock itself
+  `param set persist.oh.drv.suspend_gate.allow_westlake true` (root shell) + reboot (westlake-boot.sh still takes the lock itself
   until its own follow-up on main).
 Anything else (no charger: boot image without 0014; no source: without 0012; unreadable online; plugged with the
 source inactive) keeps no_suspend. The release is covered by a 15 s timed lock ("suspend_gate"), so there is no
 instant with neither lock nor held source; right after it, a plugged phone whose source is not active takes the lock
-again. Then the script keeps watching for the rest of the boot: plugged (online=1) with the source not held at 2
+again (also if it was unplugged meanwhile: round 2 keeps the lock then). Then the script keeps watching for the rest of the boot: plugged (online=1) with the source not held at 2
 checks 5 s apart -> no_suspend taken again, logged, done. This covers kernel 0012's remaining holes (the hold comes only
 from a status-work run; usbin-icl-change does not re-run it; a later 0 read relaxes it), until the round-3 kernel fix.
 Known limits: the window between checks (<= 10 s) and the shared lock name (the release also drops a no_suspend that
@@ -99,10 +99,10 @@ index 32de109..005d691 100755
  }
 diff --git a/fajita/cfg/suspend-gate.sh b/fajita/cfg/suspend-gate.sh
 new file mode 100644
-index 0000000..06be68a
+index 0000000..8734fcf
 --- /dev/null
 +++ b/fajita/cfg/suspend-gate.sh
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,91 @@
 +#!/system/bin/sh
 +# Releases the boot-time wake lock no_suspend (init.fajita.cfg, init job) only when the pmi8998 charger can keep a
 +# plugged phone awake by itself (kernel 0012 + 0014: its wakeup source c440000.spmi:pmic@2:charger@1000 is held while
@@ -130,6 +130,7 @@ index 0000000..06be68a
 +# /system/android path (unified-r1 binds its runtime there; the stock image has none), or a mount on /system/android.
 +# Detection that cannot be done (mount table unreadable, /data not mounted, /data/local/tmp missing) keeps the lock.
 +allow=$(param get persist.oh.drv.suspend_gate.allow_westlake 2>/dev/null); allow=${allow%% *}
++case "$allow" in true|false) ;; *) allow="unset/err" ;; esac
 +mounts=$(cat /proc/mounts 2>/dev/null)
 +[ -n "$mounts" ] || keep "westlake detection failed: /proc/mounts unreadable"
 +case "$mounts" in *" /data "*) ;; *) keep "westlake detection failed: /data not mounted" ;; esac
@@ -139,7 +140,7 @@ index 0000000..06be68a
 +[ -e /system/android ] && wl="$wl /system/android"
 +case "$mounts" in *" /system/android "*) wl="$wl mount:/system/android" ;; esac
 +if [ -n "$wl" ]; then
-+    [ "$allow" = true ] || keep "(westlake, allow_westlake=${allow:-unset}; found:$wl)"
++    [ "$allow" = true ] || keep "(westlake, allow_westlake=$allow; found:$wl)"
 +    log "westlake found:$wl, allow_westlake=true: gate continues"
 +fi
 +
@@ -163,11 +164,13 @@ index 0000000..06be68a
 +esac
 +
 +# a 15 s timed hold covers the release and the re-check, so there is no instant with neither lock nor held source
-+echo "suspend_gate 15000000000" > /sys/power/wake_lock 2>/dev/null
++echo "suspend_gate 15000000000" > /sys/power/wake_lock 2>/dev/null || keep "could not take the 15 s timed lock suspend_gate"
 +echo no_suspend > /sys/power/wake_unlock 2>/dev/null
-+if [ "$(cat "$psy/online" 2>/dev/null)" = 1 ] && ! held "$w"; then
++# still plugged with the source held, or the lock goes back (an unplug during the release keeps the round-2 rule)
++now=$(cat "$psy/online" 2>/dev/null)
++if [ "$now" != 1 ] || ! held "$w"; then
 +    echo no_suspend > /sys/power/wake_lock
-+    keep "plugged but the source dropped during the release; lock taken again"
++    keep "state changed during the release (online=$now, source held: $(held "$w" && echo yes || echo no)); lock taken again"
 +fi
 +case " $(cat /sys/power/wake_lock 2>/dev/null) " in
 +    *" no_suspend "*) keep "release failed: no_suspend still listed" ;;
