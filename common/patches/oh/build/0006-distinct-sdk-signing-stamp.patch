@@ -1,0 +1,57 @@
+diff --git a/ohos/sdk/BUILD.gn b/ohos/sdk/BUILD.gn
+--- a/ohos/sdk/BUILD.gn
++++ b/ohos/sdk/BUILD.gn
+@@ -294,13 +294,15 @@
+       "//build/ohos/ndk:ohos_ndk",
+     ]
+     script = "//build/scripts/sign_ohos_sdk.py"
+-    args = [
++    outputs = [ "$target_out_dir/$target_name.signed.stamp" ]
++    args = [
++      "--stamp",
++      rebase_path(outputs[0], root_build_dir),
+       "--sdk-out-dir",
+       rebase_path(ohos_sdk_out_dir, root_build_dir),
+       "--cert-path",
+       cert_path,
+     ]
+-    outputs = [ "$target_out_dir/$target_name.stamp" ]
+   }
+ 
+   group("ohos_sdk") {
+diff --git a/scripts/sign_ohos_sdk.py b/scripts/sign_ohos_sdk.py
+--- a/scripts/sign_ohos_sdk.py
++++ b/scripts/sign_ohos_sdk.py
+@@ -17,6 +17,7 @@
+ import subprocess
+ import argparse
+ import os
++from pathlib import Path
+ import sys
+ import shlex
+ 
+@@ -26,6 +27,7 @@
+     parser.add_argument('--sdk-out-dir')
+     parser.add_argument('--cert-path', type=str, required=True,
+                         help='Path to the certificate file')
++    parser.add_argument('--stamp', help='Output stamp written after signing completes')
+     options = parser.parse_args(args)
+     return options
+ 
+@@ -104,6 +106,7 @@
+ 
+ def main(args):
+     options = parse_args(args)
++    stamp = Path(options.stamp).resolve() if options.stamp else None
+     ohos_sdk_dir = os.path.join(options.sdk_out_dir, 'ohos')
+     script_directory = get_script_directory()
+     cert_path = convert_to_absolute_path(options.cert_path, script_directory)
+@@ -121,6 +124,8 @@
+                 raise Exception(f"run command {' '.join(cmd)} fail, error is {stderr}")
+         except Exception as e:
+             raise TimeoutError(r"sign timeout")
++    if stamp:
++        stamp.touch()
+ 
+ 
+ if __name__ == '__main__':

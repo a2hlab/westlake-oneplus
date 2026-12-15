@@ -16,7 +16,22 @@ RAM-booted from the PC (`fastboot boot`), so the boot partitions are never flash
 ([Persistent OH](#persistent-oh-optional)), OH starts by itself from boot_b and keeps `/data` on a partition of
 its own, at the cost of Android's data.
 
-## OpenHarmony 7.0 (this branch, `oh-7.0`)
+## OpenHarmony 7.0.0.39 (`oh-7.0.0.39-drivers`)
+
+Use a private writable copy (or an overlay) of the OH source export whose `.source-lock.xml` matches
+[`common/manifests/oh70039-full-pinned.xml`](../../common/manifests/oh70039-full-pinned.xml) (SHA-256
+`4bd081b703641bda19b5026dcf04905678dc88874b6e16afedf3a7f03c1a0ded`). It pins 520 projects from
+`OpenHarmony-7.0-Release`. Add the six projects pinned by `common/manifests/ohport.xml`, hydrate product LFS files
+against the export's pointer OIDs, and stage the matching Linux x86-64 OH prebuilts. Set `WORK_DIR` and `OH_ROOT` to
+the private build directories before running `03-apply-patches.sh` through `06-make-boot.sh`; `03-apply-patches.sh`
+recognises the export by its `.source-lock.xml` and then accepts projects without `.git`. The release-tag sync in
+`01-sync.sh` does not produce this source snapshot. The OH build graph of 7.0.0.39 needs three more patches than
+7.0.0.38 (`common/patches/oh/build/0005`, `0006`, `base/security/access_token/0001`,
+`developtools/ace_ets2bundle/0001`): distinct completion outputs, so that Ninja accepts the graph.
+
+The section below on 7.0.0.38 describes what was checked on the phone with that build.
+
+## OpenHarmony 7.0 (`oh-7.0`)
 
 This branch builds **OpenHarmony 7.0.0.38** (tag `OpenHarmony-v7.0-Release`) for the same phone, with
 **SceneBoard**, the window manager OpenHarmony and HarmonyOS phones use (the 6.1 branch runs OH's classic window

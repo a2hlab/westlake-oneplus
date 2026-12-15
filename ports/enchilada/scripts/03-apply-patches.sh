@@ -9,6 +9,13 @@ set -euo pipefail
 for t in $STAGING; do [ -d "$REPO_DIR/patches/staging/$t" ] || die "no staged topic '$t' in patches/staging"; done
 cd "$OH_ROOT"
 
+# The 7.0.0.39 source export was made with git archive, so its OH projects have no .git metadata.
+export_pinned=0
+if [ -f .source-lock.xml ]; then
+  cmp -s .source-lock.xml "$COMMON_DIR/manifests/oh70039-full-pinned.xml" || die "unexpected source export pin"
+  export_pinned=1
+fi
+
 # The patches in order, one "PROJECT_DIR<tab>PATCH" line each.
 list_patches() {
   local p b d
@@ -65,7 +72,8 @@ step "patches, each project's in order: the port's (device/board/oneplus/fajita/
 mapfile -t entries < <(list_patches)
 mapfile -t dirs < <(printf '%s\n' "${entries[@]}" | cut -f1 | awk '!seen[$0]++')
 for d in "${dirs[@]}"; do
-  [ -d "$d/.git" ] || [ -f "$d/.git" ] || die "$d is not a git project (sync incomplete?)"
+  [ -d "$d" ] || die "$d missing (sync incomplete?)"
+  [ "$export_pinned" = 1 ] || [ -d "$d/.git" ] || [ -f "$d/.git" ] || die "$d is not a git project (sync incomplete?)"
   mapfile -t ps < <(printf '%s\n' "${entries[@]}" | awk -F'\t' -v d="$d" '$1 == d { print $2 }')
   for ((i = 0; i < ${#ps[@]}; i++)); do ps[i]=$(realpath "${ps[i]}"); done
   k=$(applied_count "$d" "${ps[@]}")
@@ -75,7 +83,7 @@ for d in "${dirs[@]}"; do
       echo "  already applied: $name -> ${d#$OH_ROOT/}"
     elif git -C "$d" apply --check --whitespace=nowarn "$p" >/dev/null 2>&1; then
       if [ "${CHECK_ONLY:-0}" = 1 ]; then echo "  would apply:     $name -> ${d#$OH_ROOT/}"; continue; fi
-      git -C "$d" apply --whitespace=nowarn "$p"
+      git -C "$d" apply --verbose --whitespace=nowarn "$p"
       echo "  applied:         $name -> ${d#$OH_ROOT/}"
     else
       git -C "$d" apply --check --whitespace=nowarn "$p" || true
