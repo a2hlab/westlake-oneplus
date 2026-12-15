@@ -6,16 +6,37 @@ pstore console got only emergency messages too: after a freeze, console-ramoops-
 up to it.
 
 - console.h: CON_ALL_LEVELS, a console that also wants the records above console_loglevel
-- printk.c console_unlock: a record above console_loglevel is formatted when an enabled console has
-  CON_ALL_LEVELS, and call_console_drivers hands it only to those consoles; the others (fbcon/tty0) see exactly
-  what they saw before. Without such a console the old skip path is unchanged
+- printk.c console_unlock: a record above console_loglevel is formatted when a console that will print it has
+  CON_ALL_LEVELS (during another console's exclusive replay, only if that console has it), and
+  call_console_drivers hands it only to such consoles. The others (fbcon/tty0) see what they saw before; the
+  console trace event and the "messages dropped" line stay with the records within loglevel. Without such a
+  console the old skip path is unchanged
 - pstore platform.c: the pstore console sets CON_ALL_LEVELS
+- DT ramoops@ac300000: console zone 256 KB -> 1 MB, pmsg 2 MB -> 1 MB (same 4 MB region): with every level the
+  console ring would otherwise hold well under a minute before a freeze
 
-The ramoops region itself is the one already in the board DT (ramoops@ac300000, 4 MB, ecc 0 by kernel 0003); it is
-the node v2-r2 boots with, which gave console-ramoops-0 and dmesg-ramoops-* on c6a7330f on 2026-12-04. Checked
-against the built DTB's reserved-memory map: the nearest regions are cont_splash (0x9d400000 + 0x2400000, ends
-0x9f800000) and the rmtfs guard page at 0xf5b00000, so 0xac300000-0xac6fffff overlaps nothing.
+The region is the one already in the board DT (4 MB, ecc 0 by kernel 0003): the node v2-r2 boots with, which gave
+console-ramoops-0 and dmesg-ramoops-* on c6a7330f on 2026-12-04. Checked against the built DTB's reserved-memory
+map: the nearest regions are cont_splash (0x9d400000 + 0x2400000, ends 0x9f800000) and the rmtfs guard page at
+0xf5b00000, so 0xac300000-0xac6fffff overlaps nothing. Bit 128 is free in 5.10 (upstream 6.x uses it for
+CON_SUSPENDED: renumber on a forward port). Round-0 pre-review: no blockers; its five minor findings are in.
 
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+index 3397894b6..ece39e319 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+@@ -73,9 +73,9 @@
+ 			compatible = "ramoops";
+ 			reg = <0 0xac300000 0 0x400000>;
+ 			record-size = <0x40000>;
+-			console-size = <0x40000>;
++			console-size = <0x100000>;	/* 1 MB: every log level goes here (kernel 0013) */
+ 			ftrace-size = <0x40000>;
+-			pmsg-size = <0x200000>;
++			pmsg-size = <0x100000>;
+ 			devinfo-size = <0x1000>;
+ 			ecc-size = <0>;
+ 		};
 diff --git a/fs/pstore/platform.c b/fs/pstore/platform.c
 index 2f89f6e76..5e6dceafe 100644
 --- a/fs/pstore/platform.c
@@ -46,10 +67,10 @@ index bc2a749e6..47039d09b 100644
  struct console {
  	char	name[16];
 diff --git a/kernel/printk/printk.c b/kernel/printk/printk.c
-index 17a310dcb..c505d144f 100644
+index 17a310dcb..8ee716ab9 100644
 --- a/kernel/printk/printk.c
 +++ b/kernel/printk/printk.c
-@@ -1875,7 +1875,7 @@ static int console_trylock_spinning(void)
+@@ -1875,18 +1875,20 @@ static int console_trylock_spinning(void)
   * The console_lock must be held.
   */
  static void call_console_drivers(const char *ext_text, size_t ext_len,
@@ -58,7 +79,22 @@ index 17a310dcb..c505d144f 100644
  {
  	static char dropped_text[64];
  	size_t dropped_len = 0;
-@@ -1900,6 +1900,9 @@ static void call_console_drivers(const char *ext_text, size_t ext_len,
+ 	struct console *con;
+ 
+-	trace_console_rcuidle(text, len);
++	/* the trace event and the dropped-messages line stay with the records within loglevel */
++	if (!suppressed)
++		trace_console_rcuidle(text, len);
+ 
+ 	if (!console_drivers)
+ 		return;
+ 
+-	if (console_dropped) {
++	if (console_dropped && !suppressed) {
+ 		dropped_len = snprintf(dropped_text, sizeof(dropped_text),
+ 				       "** %lu printk messages dropped **\n",
+ 				       console_dropped);
+@@ -1900,6 +1902,9 @@ static void call_console_drivers(const char *ext_text, size_t ext_len,
  			continue;
  		if (!con->write)
  			continue;
@@ -68,7 +104,7 @@ index 17a310dcb..c505d144f 100644
  		if (!cpu_online(smp_processor_id()) &&
  		    !(con->flags & CON_ANYTIME))
  			continue;
-@@ -2136,7 +2139,7 @@ static ssize_t msg_print_ext_body(char *buf, size_t size,
+@@ -2136,7 +2141,7 @@ static ssize_t msg_print_ext_body(char *buf, size_t size,
  static void console_lock_spinning_enable(void) { }
  static int console_lock_spinning_disable_and_check(void) { return 0; }
  static void call_console_drivers(const char *ext_text, size_t ext_len,
@@ -77,15 +113,20 @@ index 17a310dcb..c505d144f 100644
  static bool suppress_message_printing(int level) { return false; }
  
  #endif /* CONFIG_PRINTK */
-@@ -2424,6 +2427,18 @@ static inline int can_use_console(void)
-  *
-  * console_unlock(); may be called from any context.
-  */
-+/* Is an enabled console asking for the records above console_loglevel too? console_lock held. */
+@@ -2410,6 +2415,23 @@ static inline int can_use_console(void)
+ 	return cpu_online(raw_smp_processor_id()) || have_callable_console();
+ }
+ 
++/*
++ * Does a console that will print this record ask for the records above console_loglevel
++ * too? console_lock held. During another console's exclusive replay, no.
++ */
 +static bool all_levels_console(void)
 +{
 +	struct console *con;
 +
++	if (exclusive_console)
++		return exclusive_console->flags & CON_ALL_LEVELS;
 +	for_each_console(con) {
 +		if ((con->flags & CON_ENABLED) && (con->flags & CON_ALL_LEVELS))
 +			return true;
@@ -93,10 +134,10 @@ index 17a310dcb..c505d144f 100644
 +	return false;
 +}
 +
- void console_unlock(void)
- {
- 	static char ext_text[CONSOLE_EXT_LOG_MAX];
-@@ -2472,6 +2487,7 @@ again:
+ /**
+  * console_unlock - unlock the console system
+  *
+@@ -2472,6 +2494,7 @@ again:
  	for (;;) {
  		size_t ext_len = 0;
  		size_t len;
@@ -104,7 +145,7 @@ index 17a310dcb..c505d144f 100644
  
  		printk_safe_enter_irqsave(flags);
  		raw_spin_lock(&logbuf_lock);
-@@ -2484,7 +2500,8 @@ skip:
+@@ -2484,7 +2507,8 @@ skip:
  			console_seq = r.info->seq;
  		}
  
@@ -114,7 +155,7 @@ index 17a310dcb..c505d144f 100644
  			/*
  			 * Skip record we have buffered and already printed
  			 * directly to the console when we received it, and
-@@ -2529,7 +2546,7 @@ skip:
+@@ -2529,7 +2553,7 @@ skip:
  		console_lock_spinning_enable();
  
  		stop_critical_timings();	/* don't trace print latency */
