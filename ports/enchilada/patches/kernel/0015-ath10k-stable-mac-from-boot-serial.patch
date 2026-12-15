@@ -15,7 +15,12 @@ androidboot.serialno=<1..8 hex digits>, the MAC is 02:6f:<the serial as a 32-bit
 - Collisions across the fleet: none while serials differ. The serial is the SoC's 32-bit chip serial printed in hex,
   and the mapping is 1:1 on 32 bits (no hash, no truncation). Unlike the hdc serial, which pads on the right, 4593cc5
   and 4593cc50 give different MACs.
-- A DT or board-data MAC still wins; no serial, a non-hex serial or more than 8 digits -> random, as before.
+  A random MAC elsewhere on the LAN (OH's per-network RANDOMMAC included) could land in 02:6f:.. by chance
+  (~2^-46 for one given address); distinct serials never collide with each other.
+- A DT or board-data MAC still wins; no serial, anything but 1..8 plain hex digits -> random, as before.
+- SNOC (WCN3990) only (ar->hif.bus), so other ath10k buses keep their behaviour.
+- Privacy: the permanent MAC carries the fastboot/hdc serial in readable form and is visible on air in scans
+  before a connect and on DEVICEMAC networks. Acceptable for the test fleet; say so before any non-fleet use.
 - Logged once: "no MAC address; using 02:6f:.. from the boot serial".
 
 Why in the driver and not a userspace script like hdc-serial.sh: on op6-22 (r1c dmesg) wlan0 registers at 19.54 s
@@ -35,10 +40,18 @@ What it does and does not change on OpenHarmony (wifi 7.0.0.39 source + op6-22 h
   but whose saved real MAC is then deterministic), not the per-network random MAC, which stays HUKS-derived.
 
 diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
-index 15f02bf..eaeb3a4 100644
+index 15f02bf..acab54f 100644
 --- a/drivers/net/wireless/ath/ath10k/mac.c
 +++ b/drivers/net/wireless/ath/ath10k/mac.c
-@@ -9752,6 +9752,53 @@ static int ath10k_mac_init_rd(struct ath10k *ar)
+@@ -13,6 +13,7 @@
+ #include <linux/acpi.h>
+ #include <linux/of.h>
+ #include <linux/bitfield.h>
++#include <linux/ctype.h>
+ 
+ #include "hif.h"
+ #include "core.h"
+@@ -9752,6 +9753,59 @@ static int ath10k_mac_init_rd(struct ath10k *ar)
  	return 0;
  }
  
@@ -47,7 +60,8 @@ index 15f02bf..eaeb3a4 100644
 + * OnePlus 6 on mainline: derived from the bootloader serial, androidboot.serialno=<1..8 hex digits> in the
 + * kernel command line (/chosen/bootargs; OpenHarmony's ohos.boot.sn and the fastboot serial are the same
 + * value), as 02:6f:<the serial as a 32-bit number, big-endian>, e.g. 4593cc5 -> 02:6f:04:59:3c:c5.
-+ * Locally administered, unicast; distinct serials give distinct MACs. Anything else: false (random as before).
++ * Locally administered, unicast; distinct serials give distinct MACs. SNOC (WCN3990) only. Anything else
++ * (no serial, not 1..8 plain hex digits): false, random as before. Note: the serial is then visible on air.
 + */
 +static bool ath10k_mac_addr_from_serialno(struct ath10k *ar)
 +{
@@ -55,10 +69,12 @@ index 15f02bf..eaeb3a4 100644
 +	struct device_node *np;
 +	const char *args, *p;
 +	char sn[9];
-+	size_t n;
++	size_t n, i;
 +	u32 v;
 +	bool ok = false;
 +
++	if (ar->hif.bus != ATH10K_BUS_SNOC)
++		return false;
 +	np = of_find_node_by_path("/chosen");
 +	if (!np)
 +		return false;
@@ -73,6 +89,9 @@ index 15f02bf..eaeb3a4 100644
 +	n = strcspn(p, " ");
 +	if (n < 1 || n > 8)
 +		goto out;
++	for (i = 0; i < n; i++)
++		if (!isxdigit(p[i]))
++			goto out;
 +	memcpy(sn, p, n);
 +	sn[n] = '\0';
 +	if (kstrtou32(sn, 16, &v))
@@ -92,7 +111,7 @@ index 15f02bf..eaeb3a4 100644
  int ath10k_mac_register(struct ath10k *ar)
  {
  	static const u32 cipher_suites[] = {
-@@ -9781,8 +9828,13 @@ int ath10k_mac_register(struct ath10k *ar)
+@@ -9781,8 +9835,13 @@ int ath10k_mac_register(struct ath10k *ar)
  	int ret;
  
  	if (!is_valid_ether_addr(ar->mac_addr)) {
