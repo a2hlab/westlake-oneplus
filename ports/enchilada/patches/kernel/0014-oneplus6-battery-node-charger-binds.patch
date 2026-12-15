@@ -1,0 +1,57 @@
+D6: enchilada battery node so the pmi8998 charger binds.
+
+The OnePlus 6 device tree had no monitored battery: qcom_pmi8998_charger registered its power supply, then
+power_supply_get_battery_info() returned -ENODEV (no "monitored-battery" phandle, power_supply_core.c) and the probe
+failed, so there was no pmi8998-charger, no charger wakeup source and no armed usb-plugin wake irq (kernel 0012
+had nothing to attach to). The 6T DTS has the node; the 6's did not.
+
+- / battery: simple-battery, 3 300 000 uAh, 3.4 V min, 4.3425 V max
+- &pmi8998_charger: monitored-battery = <&battery>
+
+The values are alexyang's on-device fix (cloudbuild1 /data/work/alexyang/20261215-op6-camera/src/arch/arm64/boot/
+dts/qcom/sdm845-oneplus-oh-extra.dtsi, sha256 132b71f1cf86b7fb951b403b4f9cd470ad3b68b4e9b0397be3f6f385c6f03719,
+charger part only), with which pmi8998-charger binds on his two OH phones (read 2026-12-15, D6-ROOTCAUSE.md).
+4.3425 V is not the 6T's 4.4 V on purpose: probe writes FLOAT_VOLTAGE_CFG = (vmax - 3487500) / 7500 + 1 = 115 = 0x73,
+the float voltage the bootloader already leaves; 4.4 V would give 0x7a.
+
+What binding adds: smb2_init_hw (HVDCP off, charging enable, charger watchdog off, the USB51 500 mA default) already
+runs on every boot today, because it comes before power_supply_get_battery_info() in probe. Binding adds the
+FLOAT_VOLTAGE_CFG write (0x73, see above), the bat-ov / usb-plugin / usbin-icl-change / wdog-bark irqs and the
+usb-plugin wake irq, and the status work, which sets the input current limit by charger type (SDP 500 mA, CDP/DCP
+1.5 A). Note: pmi8998_fg requests the same usb-plugin hwirq without IRQF_SHARED; BATTERY_PMI8998_FG is off, keep
+it off or the second driver to probe gets -EBUSY.
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+index 3d948bd4a..266fe3f68 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+@@ -12,12 +12,29 @@
+ 	compatible = "oneplus,enchilada", "qcom,sdm845";
+ 	qcom,msm-id = <0x141 0x20001>;
+ 	qcom,board-id = <8 0 0x459b 0x16>;
++
++	/*
++	 * The charger driver needs a monitored battery or its probe fails. Values as alexyang's
++	 * on-device fix: voltage-max 4.3425 V gives FLOAT_VOLTAGE_CFG 0x73, the float voltage the
++	 * bootloader already programs, so binding the charger keeps it.
++	 */
++	battery: battery {
++		compatible = "simple-battery";
++
++		charge-full-design-microamp-hours = <3300000>;
++		voltage-min-design-microvolt = <3400000>;
++		voltage-max-design-microvolt = <4342500>;
++	};
+ };
+ 
+ &pmi8998_fg {
+ 	qcom,battery-capacity-ua = <3300000>;
+ };
+ 
++&pmi8998_charger {
++	monitored-battery = <&battery>;
++};
++
+ &display_panel {
+ 	status = "okay";
+ 
