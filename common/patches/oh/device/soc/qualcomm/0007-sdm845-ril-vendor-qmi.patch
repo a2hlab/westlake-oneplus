@@ -1,0 +1,2811 @@
+RIL: the vendor library OH's ril_adapter loads (libril_vendor_qmi.z.so, symbol RilInitOps), which the port did not
+have: ril_adapter loaded no vendor library (const.sys.radio.vendorlib.path was unset), so OH telephony never talked
+to the modem.
+
+The SDM845 modem's control plane is QMI over QRTR (no AT port). The library is a QMI client of DMS (0x02), NAS (0x03)
+and UIM (0x0B) only, for phase P1 of V3: SIM card status (card recognition) and network registration.
+- Modem: radio power (DMS operating mode ONLINE / LOW_POWER), IMEI, IMEISV, MEID, baseband version, voice radio tech.
+- SIM: card status (no card = HRIL_SIM_NOT_INSERTED), SIM file I/O for core_service's SIM file loading (READ BINARY,
+  READ RECORD, GET RESPONSE emulated in the TS 51.011 layout from UIM file attributes), IMSI, the SC lock query.
+- Network: CS/PS registration (incl. emergency-only when camped without a SIM), operator, signal (dBm), serving cell,
+  selection mode / preferred network (read), a manual network scan (on its own thread), NAS indications as
+  registration and signal notifications.
+Call, SMS and data ops are NULL (no WDS, WMS or VOICE): ril_adapter answers them RIL_ERR_VENDOR_NOT_IMPLEMENT.
+
+QMI services are found through QRTR name-service lookups that stay registered, so the library follows the modem
+booting late and restarting (DEL_SERVER / NEW_SERVER). Built as C; needs the build whitelist entry of
+patches/oh/build/0007 and the vendor param of patches/oh/vendor/oneplus/0008.
+
+Compile-checked against the OH 7.0.0.39 ril_adapter and hilog headers (clang 15, -Wall -Wextra -Werror) and
+host-tested with a fake QMI transport; not yet run on a phone.
+
+diff --git a/sdm845/hardware/BUILD.gn b/sdm845/hardware/BUILD.gn
+index e0dca2d..f151bce 100644
+--- a/sdm845/hardware/BUILD.gn
++++ b/sdm845/hardware/BUILD.gn
+@@ -19,5 +19,6 @@ group("hardware_group") {
+     "gpu-mesa:gpu",
+     "bluetooth:bluetooth",
+     "location:location",
++    "ril:ril",
+   ]
+ }
+diff --git a/sdm845/hardware/ril/BUILD.gn b/sdm845/hardware/ril/BUILD.gn
+new file mode 100644
+index 0000000..a3d7167
+--- /dev/null
++++ b/sdm845/hardware/ril/BUILD.gn
+@@ -0,0 +1,32 @@
++# Copyright (c) 2026 a2hlab. Licensed under the Apache License, Version 2.0.
++import("//build/ohos.gni")
++
++# The RIL vendor library OH's ril_adapter loads (const.sys.radio.vendorlib.path, symbol RilInitOps): SIM status and
++# network registration on the SDM845 modem's QMI DMS, NAS and UIM services over QRTR. Only the ril_adapter headers
++# are used (no link to its libraries); the library reports through the HRilReport callbacks ril_adapter passes in.
++ohos_shared_library("ril_vendor_qmi") {
++  sources = [
++    "qmi_transport.c",
++    "ril_modem.c",
++    "ril_network.c",
++    "ril_sim.c",
++    "ril_vendor_qmi.c",
++  ]
++  include_dirs = [ "//base/telephony/ril_adapter/interfaces/innerkits/include" ]
++  cflags = [
++    "-Wall",
++    "-Werror",
++    "-fvisibility=hidden", # only RilInitOps is exported (riladapter_host loads other libraries too)
++  ]
++  # its threads run for the life of riladapter_host: never unmap the code under them (ril_adapter may dlclose)
++  ldflags = [ "-Wl,-z,nodelete" ]
++  external_deps = [ "hilog:libhilog" ]
++  install_images = [ chipset_base_dir ]
++  module_install_dir = "lib64"
++  part_name = "qualcomm_products"
++  install_enable = true
++}
++
++group("ril") {
++  deps = [ ":ril_vendor_qmi" ]
++}
+diff --git a/sdm845/hardware/ril/qmi_transport.c b/sdm845/hardware/ril/qmi_transport.c
+new file mode 100644
+index 0000000..f013194
+--- /dev/null
++++ b/sdm845/hardware/ril/qmi_transport.c
+@@ -0,0 +1,743 @@
++/*
++ * QMI over QRTR for libril_vendor_qmi: one QRTR socket per QMI service (DMS, NAS, UIM) and one control socket that
++ * holds QRTR name-service lookups for the three services, so the library sees them appear (modem boot) and go away
++ * (modem crash / subsystem restart) and comes back on its own. Same wire format as the port's GNSS adapter
++ * (device/soc/qualcomm 0004): QRTR datagrams carrying a 7-byte QMI header and TLVs.
++ *
++ * Threads: the reader polls every socket, completes pending requests and queues indications; it never sends a
++ * request and never calls into ril_adapter. The worker runs the service up/down callbacks and the indication
++ * handlers (both may make requests and report to ril_adapter).
++ */
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE /* pthread_setname_np */
++#endif
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <time.h>
++#include <unistd.h>
++
++#include "ril_qmi.h"
++
++#ifndef AF_QIPCRTR
++#define AF_QIPCRTR 42
++#endif
++
++struct SockaddrQrtr {
++    unsigned short family;
++    uint32_t node;
++    uint32_t port;
++};
++
++struct QrtrCtrlPkt {
++    uint32_t cmd;
++    uint32_t service;
++    uint32_t instance;
++    uint32_t node;
++    uint32_t port;
++} __attribute__((packed));
++
++struct QmiHeader {
++    uint8_t type;
++    uint16_t txn;
++    uint16_t msgId;
++    uint16_t len;
++} __attribute__((packed));
++
++#define QRTR_PORT_CTRL 0xfffffffeu
++#define QRTR_TYPE_NEW_SERVER 4
++#define QRTR_TYPE_DEL_SERVER 5
++#define QRTR_TYPE_NEW_LOOKUP 10
++
++#define QMI_REQUEST 0
++#define QMI_RESPONSE 2
++#define QMI_INDICATION 4
++
++#define MAX_PENDING 16
++#define RX_BUF_SIZE 65536
++#define CTRL_RETRY_MS 2000
++
++static const uint32_t SVC_ID[QMI_SVC_COUNT] = { 0x02, 0x03, 0x0b };
++static const char *const SVC_NAME[QMI_SVC_COUNT] = { "DMS", "NAS", "UIM" };
++
++typedef struct {
++    int fd;
++    bool up;
++    struct SockaddrQrtr addr;
++    uint16_t txn;
++    bool changed; /* for the worker */
++} Svc;
++
++typedef struct {
++    bool used;
++    bool done;
++    int svc;
++    uint16_t txn;
++    int result;
++    uint8_t *body;
++    size_t len;
++} Pending;
++
++/* indications are queued for the worker: the reader never calls into ril_adapter (its reports are HDI IPC) */
++typedef struct Ind {
++    struct Ind *next;
++    int svc;
++    uint16_t msgId;
++    size_t len;
++    uint8_t body[];
++} Ind;
++
++#define MAX_QUEUED_IND 64
++
++static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t g_respCond;    /* responses (CLOCK_MONOTONIC) */
++static pthread_cond_t g_workCond;    /* service changes and indications for the worker (CLOCK_MONOTONIC) */
++static Svc g_svc[QMI_SVC_COUNT];
++static Pending g_pending[MAX_PENDING];
++static Ind *g_indHead;
++static Ind *g_indTail;
++static int g_indCount;
++static bool g_everUp[QMI_SVC_COUNT];
++static int g_ctrl = -1;              /* reader-thread only */
++static bool g_relookup;              /* reader-thread only: reopen the control socket to re-list servers */
++static QmiIndicationFn g_onIndication;
++static QmiServiceFn g_onService;
++static uint8_t g_rx[RX_BUF_SIZE];    /* reader-thread only */
++
++static void MonotonicDeadline(struct timespec *ts, int timeoutMs)
++{
++    clock_gettime(CLOCK_MONOTONIC, ts);
++    ts->tv_sec += timeoutMs / 1000;
++    ts->tv_nsec += (long)(timeoutMs % 1000) * 1000000L;
++    if (ts->tv_nsec >= 1000000000L) {
++        ts->tv_sec++;
++        ts->tv_nsec -= 1000000000L;
++    }
++}
++
++void QmiMsgInit(QmiMsg *m)
++{
++    m->len = 0;
++    m->overflow = false;
++}
++
++void QmiMsgTlv(QmiMsg *m, uint8_t type, const void *value, uint16_t len)
++{
++    if (m->len + 3u + len > sizeof(m->buf)) {
++        m->overflow = true;
++        return;
++    }
++    m->buf[m->len] = type;
++    m->buf[m->len + 1] = (uint8_t)(len & 0xff);
++    m->buf[m->len + 2] = (uint8_t)(len >> 8);
++    if (len > 0) {
++        memcpy(m->buf + m->len + 3, value, len);
++    }
++    m->len += 3u + len;
++}
++
++void QmiMsgU8(QmiMsg *m, uint8_t type, uint8_t v)
++{
++    QmiMsgTlv(m, type, &v, 1);
++}
++
++const uint8_t *QmiTlv(const uint8_t *body, size_t len, uint8_t type, uint16_t *tlvLen)
++{
++    size_t i = 0;
++    if (body == NULL) {
++        return NULL;
++    }
++    while (i + 3 <= len) {
++        uint16_t l = RdU16(body + i + 1);
++        if (i + 3 + l > len) {
++            return NULL;
++        }
++        if (body[i] == type) {
++            *tlvLen = l;
++            return body + i + 3;
++        }
++        i += 3u + l;
++    }
++    return NULL;
++}
++
++bool QmiTlvU8(const uint8_t *body, size_t len, uint8_t type, uint8_t *out)
++{
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(body, len, type, &l);
++    if (v == NULL || l < 1) {
++        return false;
++    }
++    *out = v[0];
++    return true;
++}
++
++bool QmiTlvU16(const uint8_t *body, size_t len, uint8_t type, uint16_t *out)
++{
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(body, len, type, &l);
++    if (v == NULL || l < 2) {
++        return false;
++    }
++    *out = RdU16(v);
++    return true;
++}
++
++bool QmiTlvU32(const uint8_t *body, size_t len, uint8_t type, uint32_t *out)
++{
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(body, len, type, &l);
++    if (v == NULL || l < 4) {
++        return false;
++    }
++    *out = RdU32(v);
++    return true;
++}
++
++bool QmiTlvString(const uint8_t *body, size_t len, uint8_t type, char *out, size_t outLen)
++{
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(body, len, type, &l);
++    if (v == NULL || outLen == 0) {
++        return false;
++    }
++    size_t n = l < outLen - 1 ? l : outLen - 1;
++    memcpy(out, v, n);
++    out[n] = '\0';
++    return true;
++}
++
++void QmiRespFree(QmiResp *resp)
++{
++    if (resp != NULL) {
++        free(resp->body);
++        resp->body = NULL;
++        resp->len = 0;
++    }
++}
++
++bool QmiIsUp(int svc)
++{
++    if (svc < 0 || svc >= QMI_SVC_COUNT) {
++        return false;
++    }
++    pthread_mutex_lock(&g_lock);
++    bool up = g_svc[svc].up;
++    pthread_mutex_unlock(&g_lock);
++    return up;
++}
++
++int QmiRequest(int svc, uint16_t msgId, const QmiMsg *req, QmiResp *resp, int timeoutMs)
++{
++    uint8_t pkt[sizeof(struct QmiHeader) + sizeof(((QmiMsg *)0)->buf)];
++    if (resp != NULL) {
++        resp->body = NULL;
++        resp->len = 0;
++    }
++    if (svc < 0 || svc >= QMI_SVC_COUNT || (req != NULL && req->overflow)) {
++        return QMI_ERR_SEND;
++    }
++    size_t bodyLen = req != NULL ? req->len : 0;
++
++    pthread_mutex_lock(&g_lock);
++    Svc *s = &g_svc[svc];
++    if (!s->up || s->fd < 0) {
++        pthread_mutex_unlock(&g_lock);
++        return QMI_ERR_DOWN;
++    }
++    int slot = -1;
++    for (int i = 0; i < MAX_PENDING; i++) {
++        if (!g_pending[i].used) {
++            slot = i;
++            break;
++        }
++    }
++    if (slot < 0) {
++        pthread_mutex_unlock(&g_lock);
++        LOGE("%{public}s 0x%{public}04x: too many requests in flight", SVC_NAME[svc], msgId);
++        return QMI_ERR_NOMEM;
++    }
++    if (++s->txn == 0) {
++        s->txn = 1;
++    }
++    struct QmiHeader h = { QMI_REQUEST, s->txn, msgId, (uint16_t)bodyLen };
++    memcpy(pkt, &h, sizeof(h));
++    if (bodyLen > 0) {
++        memcpy(pkt + sizeof(h), req->buf, bodyLen);
++    }
++    Pending *p = &g_pending[slot];
++    p->used = true;
++    p->done = false;
++    p->svc = svc;
++    p->txn = h.txn;
++    p->result = QMI_ERR_TIMEOUT;
++    p->body = NULL;
++    p->len = 0;
++    /* send on a duplicate of the socket, outside the lock: QRTR flow control can block sendto (MSG_DONTWAIT or not),
++     * and the reader may close the service socket meanwhile. The slot is registered, so an early response is kept. */
++    struct SockaddrQrtr addr = s->addr;
++    int fd = fcntl(s->fd, F_DUPFD_CLOEXEC, 0);
++    pthread_mutex_unlock(&g_lock);
++    ssize_t sent = -1;
++    int e = EBADF;
++    if (fd >= 0) {
++        sent = sendto(fd, pkt, sizeof(h) + bodyLen, 0, (const struct sockaddr *)&addr, sizeof(addr));
++        e = errno;
++        close(fd);
++    }
++    pthread_mutex_lock(&g_lock);
++    if (sent < 0 && !p->done) {
++        p->used = false;
++        pthread_mutex_unlock(&g_lock);
++        LOGE("%{public}s 0x%{public}04x: send: %{public}s", SVC_NAME[svc], msgId, strerror(e));
++        return QMI_ERR_SEND;
++    }
++    struct timespec deadline;
++    MonotonicDeadline(&deadline, timeoutMs);
++    while (!p->done) {
++        if (pthread_cond_timedwait(&g_respCond, &g_lock, &deadline) == ETIMEDOUT) {
++            break;
++        }
++    }
++    int ret = p->done ? p->result : QMI_ERR_TIMEOUT;
++    if (resp != NULL && p->body != NULL) {
++        resp->body = p->body;
++        resp->len = p->len;
++    } else {
++        free(p->body);
++    }
++    p->body = NULL;
++    p->used = false;
++    pthread_mutex_unlock(&g_lock);
++    if (ret == QMI_ERR_TIMEOUT) {
++        LOGE("%{public}s 0x%{public}04x: no response in %{public}d ms", SVC_NAME[svc], msgId, timeoutMs);
++    } else if (ret == QMI_ERR_DOWN) {
++        LOGW("%{public}s 0x%{public}04x: service went away", SVC_NAME[svc], msgId);
++    } else if (ret < 0) {
++        LOGW("%{public}s 0x%{public}04x: transport error %{public}d", SVC_NAME[svc], msgId, ret);
++    }
++    return ret;
++}
++
++/* ---- reader thread ---- */
++
++static void MarkChangedLocked(int svc)
++{
++    g_svc[svc].changed = true;
++    pthread_cond_signal(&g_workCond);
++}
++
++static void SvcDownLocked(int svc)
++{
++    Svc *s = &g_svc[svc];
++    if (s->fd >= 0) {
++        close(s->fd);
++    }
++    s->fd = -1;
++    if (!s->up) {
++        return;
++    }
++    s->up = false;
++    for (int i = 0; i < MAX_PENDING; i++) {
++        Pending *p = &g_pending[i];
++        if (p->used && !p->done && p->svc == svc) {
++            p->result = QMI_ERR_DOWN;
++            p->done = true;
++        }
++    }
++    pthread_cond_broadcast(&g_respCond);
++    MarkChangedLocked(svc);
++    LOGW("QMI %{public}s gone", SVC_NAME[svc]);
++}
++
++static void SvcUp(int svc, uint32_t node, uint32_t port)
++{
++    int fd = socket(AF_QIPCRTR, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (fd < 0) {
++        LOGE("QRTR socket for %{public}s: %{public}s", SVC_NAME[svc], strerror(errno));
++        return;
++    }
++    pthread_mutex_lock(&g_lock);
++    Svc *s = &g_svc[svc];
++    if (s->up) {
++        SvcDownLocked(svc);
++    }
++    s->fd = fd;
++    s->addr.family = AF_QIPCRTR;
++    s->addr.node = node;
++    s->addr.port = port;
++    s->up = true;
++    g_everUp[svc] = true;
++    MarkChangedLocked(svc);
++    pthread_mutex_unlock(&g_lock);
++    LOGI("QMI %{public}s at node %{public}u port %{public}u", SVC_NAME[svc], node, port);
++}
++
++static int SvcIndex(uint32_t service)
++{
++    for (int i = 0; i < QMI_SVC_COUNT; i++) {
++        if (SVC_ID[i] == service) {
++            return i;
++        }
++    }
++    return -1;
++}
++
++static bool OpenCtrl(void)
++{
++    static unsigned failures = 0;
++    int fd = socket(AF_QIPCRTR, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (fd < 0) {
++        if (failures++ % 30 == 0) {
++            LOGW("QRTR not available yet: %{public}s", strerror(errno));
++        }
++        return false;
++    }
++    struct SockaddrQrtr me;
++    socklen_t sl = sizeof(me);
++    memset(&me, 0, sizeof(me));
++    /* a new QRTR socket already carries the local node, where the name service listens */
++    if (getsockname(fd, (struct sockaddr *)&me, &sl) < 0) {
++        close(fd);
++        return false;
++    }
++    struct SockaddrQrtr ns = { AF_QIPCRTR, me.node, QRTR_PORT_CTRL };
++    for (int i = 0; i < QMI_SVC_COUNT; i++) {
++        struct QrtrCtrlPkt pkt = { QRTR_TYPE_NEW_LOOKUP, SVC_ID[i], 0, 0, 0 };
++        if (sendto(fd, &pkt, sizeof(pkt), 0, (const struct sockaddr *)&ns, sizeof(ns)) < 0) {
++            if (failures++ % 30 == 0) {
++                LOGW("QRTR lookup: %{public}s", strerror(errno));
++            }
++            close(fd);
++            return false;
++        }
++    }
++    failures = 0;
++    g_ctrl = fd;
++    LOGI("QRTR lookups for DMS, NAS and UIM sent (node %{public}u)", me.node);
++    return true;
++}
++
++static void HandleCtrl(void)
++{
++    struct QrtrCtrlPkt pkt;
++    struct SockaddrQrtr from;
++    socklen_t fl = sizeof(from);
++    ssize_t n = recvfrom(g_ctrl, &pkt, sizeof(pkt), MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
++    if (n < 0) {
++        if (errno == EAGAIN || errno == EINTR) {
++            return;
++        }
++        /* e.g. ENETRESET when the name service restarts: reopen, the new lookups re-announce the services */
++        LOGW("QRTR control socket: %{public}s; reopening", strerror(errno));
++        close(g_ctrl);
++        g_ctrl = -1;
++        return;
++    }
++    if (n < (ssize_t)sizeof(pkt) || from.port != QRTR_PORT_CTRL) {
++        return;
++    }
++    if (pkt.cmd != QRTR_TYPE_NEW_SERVER && pkt.cmd != QRTR_TYPE_DEL_SERVER) {
++        return;
++    }
++    if (pkt.service == 0 && pkt.node == 0 && pkt.port == 0) {
++        return; /* end of the initial listing */
++    }
++    int svc = SvcIndex(pkt.service);
++    if (svc < 0) {
++        return;
++    }
++    pthread_mutex_lock(&g_lock);
++    Svc *s = &g_svc[svc];
++    bool same = s->up && s->addr.node == pkt.node && s->addr.port == pkt.port;
++    if (pkt.cmd == QRTR_TYPE_DEL_SERVER) {
++        if (same) {
++            SvcDownLocked(svc);
++        }
++        pthread_mutex_unlock(&g_lock);
++        return;
++    }
++    bool otherUp = s->up && !same;
++    pthread_mutex_unlock(&g_lock);
++    if (same) {
++        return;
++    }
++    if (otherUp) {
++        /* a new address for a service that is up: its old server's DEL_SERVER was missed (e.g. a modem restart
++         * while the control socket was reopened). The newest announcement wins; SvcUp drops the old one. */
++        LOGI("QMI %{public}s moved to node %{public}u port %{public}u", SVC_NAME[svc], pkt.node, pkt.port);
++    }
++    SvcUp(svc, pkt.node, pkt.port);
++}
++
++static void HandleSvc(int svc)
++{
++    struct SockaddrQrtr from;
++    socklen_t fl = sizeof(from);
++    pthread_mutex_lock(&g_lock);
++    int fd = g_svc[svc].fd;
++    struct SockaddrQrtr addr = g_svc[svc].addr;
++    pthread_mutex_unlock(&g_lock);
++    if (fd < 0) {
++        return;
++    }
++    ssize_t n = recvfrom(fd, g_rx, sizeof(g_rx), MSG_DONTWAIT, (struct sockaddr *)&from, &fl);
++    if (n < 0) {
++        if (errno == EAGAIN || errno == EINTR) {
++            return;
++        }
++        /* the server may still be listed: drop the socket and re-run the lookups, which re-announce live servers */
++        LOGW("QMI %{public}s socket: %{public}s; looking the service up again", SVC_NAME[svc], strerror(errno));
++        pthread_mutex_lock(&g_lock);
++        if (g_svc[svc].fd == fd) {
++            SvcDownLocked(svc);
++        }
++        pthread_mutex_unlock(&g_lock);
++        g_relookup = true;
++        return;
++    }
++    if (n < (ssize_t)sizeof(struct QmiHeader) || from.node != addr.node || from.port != addr.port) {
++        return;
++    }
++    struct QmiHeader h;
++    memcpy(&h, g_rx, sizeof(h));
++    const uint8_t *body = g_rx + sizeof(h);
++    size_t len = (size_t)n - sizeof(h);
++    if (h.len < len) {
++        len = h.len;
++    }
++    if (h.type == QMI_RESPONSE) {
++        pthread_mutex_lock(&g_lock);
++        for (int i = 0; i < MAX_PENDING; i++) {
++            Pending *p = &g_pending[i];
++            if (!p->used || p->done || p->svc != svc || p->txn != h.txn) {
++                continue;
++            }
++            uint16_t l = 0;
++            const uint8_t *r = QmiTlv(body, len, 0x02, &l);
++            if (r == NULL || l < 4) {
++                p->result = QMI_ERR_MALFORMED;
++            } else if (RdU16(r) != 0) {
++                uint16_t err = RdU16(r + 2);
++                p->result = err != 0 ? err : QMI_ERR_FAILED;
++            } else {
++                p->result = 0;
++            }
++            p->body = malloc(len > 0 ? len : 1);
++            if (p->body != NULL) {
++                memcpy(p->body, body, len);
++                p->len = len;
++            } else if (p->result == 0) {
++                p->result = QMI_ERR_NOMEM;
++            }
++            p->done = true;
++            pthread_cond_broadcast(&g_respCond);
++            break;
++        }
++        pthread_mutex_unlock(&g_lock);
++    } else if (h.type == QMI_INDICATION) {
++        Ind *ind = malloc(sizeof(Ind) + len);
++        if (ind == NULL) {
++            return;
++        }
++        ind->next = NULL;
++        ind->svc = svc;
++        ind->msgId = h.msgId;
++        ind->len = len;
++        memcpy(ind->body, body, len);
++        pthread_mutex_lock(&g_lock);
++        if (g_indCount >= MAX_QUEUED_IND) {
++            Ind *old = g_indHead; /* the worker is stuck: keep the newest state */
++            g_indHead = old->next;
++            if (g_indHead == NULL) {
++                g_indTail = NULL;
++            }
++            g_indCount--;
++            free(old);
++        }
++        if (g_indTail != NULL) {
++            g_indTail->next = ind;
++        } else {
++            g_indHead = ind;
++        }
++        g_indTail = ind;
++        g_indCount++;
++        pthread_cond_signal(&g_workCond);
++        pthread_mutex_unlock(&g_lock);
++    }
++}
++
++static void *Reader(void *arg)
++{
++    (void)arg;
++    struct pollfd fds[1 + QMI_SVC_COUNT];
++    int map[1 + QMI_SVC_COUNT];
++    LOGI("QMI reader running");
++    for (;;) {
++        if (g_relookup && g_ctrl >= 0) {
++            close(g_ctrl); /* closing drops our lookups; reopening re-sends them and re-lists every live server */
++            g_ctrl = -1;
++        }
++        g_relookup = false;
++        if (g_ctrl < 0 && !OpenCtrl()) {
++            /* QRTR (a module) not loaded yet, or no name service: retry */
++            struct timespec ts = { CTRL_RETRY_MS / 1000, 0 };
++            nanosleep(&ts, NULL);
++            continue;
++        }
++        int nfds = 0;
++        fds[nfds].fd = g_ctrl;
++        fds[nfds].events = POLLIN;
++        fds[nfds].revents = 0;
++        map[nfds++] = -1;
++        pthread_mutex_lock(&g_lock);
++        for (int i = 0; i < QMI_SVC_COUNT; i++) {
++            if (g_svc[i].fd >= 0) {
++                fds[nfds].fd = g_svc[i].fd;
++                fds[nfds].events = POLLIN;
++                fds[nfds].revents = 0;
++                map[nfds++] = i;
++            }
++        }
++        pthread_mutex_unlock(&g_lock);
++        /* only this thread opens/closes these sockets, so the set is current until the next round */
++        int r = poll(fds, (nfds_t)nfds, -1);
++        if (r < 0) {
++            if (errno != EINTR) {
++                LOGE("poll: %{public}s", strerror(errno));
++                struct timespec ts = { 1, 0 };
++                nanosleep(&ts, NULL);
++            }
++            continue;
++        }
++        for (int i = 0; i < nfds; i++) {
++            if ((fds[i].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL)) == 0) {
++                continue;
++            }
++            if (map[i] < 0) {
++                HandleCtrl();
++            } else {
++                HandleSvc(map[i]);
++            }
++        }
++    }
++    return NULL;
++}
++
++/* ---- worker thread ---- */
++
++static bool g_graceOver;
++
++bool QmiStartupGraceOver(void)
++{
++    pthread_mutex_lock(&g_lock);
++    bool over = g_graceOver;
++    pthread_mutex_unlock(&g_lock);
++    return over;
++}
++
++/* runs the service callbacks and the indications in arrival order; also ends the startup grace period once */
++static void *Worker(void *arg)
++{
++    (void)arg;
++    struct timespec grace;
++    MonotonicDeadline(&grace, QMI_STARTUP_GRACE_MS);
++    for (;;) {
++        bool changed[QMI_SVC_COUNT];
++        bool up[QMI_SVC_COUNT];
++        bool graceEnded = false;
++        Ind *inds = NULL;
++        pthread_mutex_lock(&g_lock);
++        for (;;) {
++            bool any = g_indHead != NULL;
++            for (int i = 0; i < QMI_SVC_COUNT; i++) {
++                any = any || g_svc[i].changed;
++            }
++            if (any) {
++                break;
++            }
++            if (g_graceOver) {
++                pthread_cond_wait(&g_workCond, &g_lock);
++            } else if (pthread_cond_timedwait(&g_workCond, &g_lock, &grace) == ETIMEDOUT) {
++                g_graceOver = true;
++                graceEnded = true;
++                break;
++            }
++        }
++        for (int i = 0; i < QMI_SVC_COUNT; i++) {
++            changed[i] = g_svc[i].changed;
++            up[i] = g_svc[i].up;
++            g_svc[i].changed = false;
++            if (graceEnded && !g_everUp[i]) {
++                LOGW("QMI %{public}s not on QRTR %{public}d s after start", SVC_NAME[i], QMI_STARTUP_GRACE_MS / 1000);
++                changed[i] = true; /* tells the RIL side to stop waiting (up = false) */
++            }
++        }
++        inds = g_indHead;
++        g_indHead = g_indTail = NULL;
++        g_indCount = 0;
++        pthread_mutex_unlock(&g_lock);
++        for (int i = 0; i < QMI_SVC_COUNT; i++) {
++            if (changed[i] && g_onService != NULL) {
++                g_onService(i, up[i]);
++            }
++        }
++        while (inds != NULL) {
++            Ind *next = inds->next;
++            if (g_onIndication != NULL) {
++                g_onIndication(inds->svc, inds->msgId, inds->body, inds->len);
++            }
++            free(inds);
++            inds = next;
++        }
++    }
++    return NULL;
++}
++
++int QmiStart(QmiIndicationFn onIndication, QmiServiceFn onService)
++{
++    static bool started = false;
++    pthread_mutex_lock(&g_lock);
++    if (started) {
++        pthread_mutex_unlock(&g_lock);
++        return 0;
++    }
++    started = true;
++    g_onIndication = onIndication;
++    g_onService = onService;
++    for (int i = 0; i < QMI_SVC_COUNT; i++) {
++        g_svc[i].fd = -1;
++        g_svc[i].up = false;
++        g_svc[i].txn = 0;
++        g_svc[i].changed = false;
++    }
++    pthread_condattr_t ca;
++    pthread_condattr_init(&ca);
++    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
++    pthread_cond_init(&g_respCond, &ca);
++    pthread_cond_init(&g_workCond, &ca);
++    pthread_condattr_destroy(&ca);
++    pthread_mutex_unlock(&g_lock);
++
++    pthread_attr_t attr;
++    pthread_attr_init(&attr);
++    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    pthread_t t;
++    int rc = pthread_create(&t, &attr, Worker, NULL);
++    if (rc == 0) {
++        pthread_setname_np(t, "ril_qmi_worker");
++        rc = pthread_create(&t, &attr, Reader, NULL);
++        if (rc == 0) {
++            pthread_setname_np(t, "ril_qmi_reader");
++        }
++    }
++    pthread_attr_destroy(&attr);
++    if (rc != 0) {
++        LOGE("QMI threads: %{public}s", strerror(rc));
++        return -1;
++    }
++    return 0;
++}
+diff --git a/sdm845/hardware/ril/ril_modem.c b/sdm845/hardware/ril/ril_modem.c
+new file mode 100644
+index 0000000..87d3275
+--- /dev/null
++++ b/sdm845/hardware/ril/ril_modem.c
+@@ -0,0 +1,248 @@
++/*
++ * Modem ops on QMI DMS (0x02): radio power (DMS operating mode), IMEI/IMEISV/MEID, baseband version.
++ * Radio on = operating mode ONLINE; radio off = LOW_POWER (reversible). OFFLINE/RESET are never requested.
++ */
++#include <string.h>
++
++#include "ril_qmi.h"
++
++#define DMS_SET_EVENT_REPORT 0x0001
++#define DMS_EVENT_REPORT_IND 0x0001
++#define DMS_GET_REVISION 0x0023
++#define DMS_GET_IDS 0x0025
++#define DMS_GET_OPERATING_MODE 0x002D
++#define DMS_SET_OPERATING_MODE 0x002E
++
++#define DMS_MODE_ONLINE 0
++#define DMS_MODE_LOW_POWER 1
++#define DMS_MODE_FACTORY_TEST 2
++#define DMS_MODE_OFFLINE 3
++#define DMS_MODE_RESET 4
++#define DMS_MODE_SHUTTING_DOWN 5
++#define DMS_MODE_PERSISTENT_LOW_POWER 6
++#define DMS_MODE_MODE_ONLY_LOW_POWER 7
++
++#define DMS_TLV_ESN 0x10
++#define DMS_TLV_IMEI 0x11
++#define DMS_TLV_MEID 0x12
++#define DMS_TLV_IMEISV 0x13
++
++static pthread_mutex_t g_modemLock = PTHREAD_MUTEX_INITIALIZER;
++static int32_t g_radioState = HRIL_RADIO_POWER_STATE_UNAVAILABLE;
++static int g_wantedMode = -1; /* the last radio power core_service asked for (-1: none yet); applied when DMS comes up */
++
++static int32_t ModeToRadio(uint8_t mode)
++{
++    return mode == DMS_MODE_ONLINE ? HRIL_RADIO_POWER_STATE_ON : HRIL_RADIO_POWER_STATE_OFF;
++}
++
++static void UpdateRadio(int32_t state, bool always)
++{
++    pthread_mutex_lock(&g_modemLock);
++    bool changed = g_radioState != state;
++    g_radioState = state;
++    pthread_mutex_unlock(&g_modemLock);
++    if (changed || always) {
++        LOGI("radio state %{public}d", state);
++        RilNotify(RIL_MOD_MODEM, HNOTI_MODEM_RADIO_STATE_UPDATED, &state, sizeof(state));
++    }
++}
++
++bool ModemRadioOn(void)
++{
++    pthread_mutex_lock(&g_modemLock);
++    bool on = g_radioState == HRIL_RADIO_POWER_STATE_ON;
++    pthread_mutex_unlock(&g_modemLock);
++    return on;
++}
++
++static int QueryMode(uint8_t *mode)
++{
++    QmiResp resp;
++    int rc = QmiRequest(QMI_SVC_DMS, DMS_GET_OPERATING_MODE, NULL, &resp, QMI_TIMEOUT_MS);
++    if (rc == 0 && !QmiTlvU8(resp.body, resp.len, 0x01, mode)) {
++        rc = QMI_ERR_MALFORMED;
++    }
++    QmiRespFree(&resp);
++    return rc;
++}
++
++static int SetMode(uint8_t mode)
++{
++    QmiMsg m;
++    QmiMsgInit(&m);
++    QmiMsgU8(&m, 0x01, mode);
++    return QmiRequest(QMI_SVC_DMS, DMS_SET_OPERATING_MODE, &m, NULL, QMI_TIMEOUT_MS);
++}
++
++static void ReqGetRadioState(const ReqDataInfo *req)
++{
++    uint8_t mode = 0;
++    int rc = QueryMode(&mode);
++    if (rc != 0) {
++        RilRespond(RIL_MOD_MODEM, req, RilErr(rc), NULL, 0);
++        return;
++    }
++    int32_t state = ModeToRadio(mode);
++    UpdateRadio(state, false);
++    RilRespond(RIL_MOD_MODEM, req, HRIL_ERR_SUCCESS, &state, sizeof(state));
++}
++
++static void ReqSetRadioState(const ReqDataInfo *req, int32_t fun, int32_t rst)
++{
++    uint8_t target = fun == 1 ? DMS_MODE_ONLINE : DMS_MODE_LOW_POWER;
++    uint8_t cur = 0;
++    LOGI("set radio fun %{public}d rst %{public}d", fun, rst);
++    pthread_mutex_lock(&g_modemLock);
++    g_wantedMode = target; /* kept even if the modem is not up yet: ModemServiceChanged applies it */
++    pthread_mutex_unlock(&g_modemLock);
++    int rc = QueryMode(&cur);
++    if (rc != 0) {
++        RilRespond(RIL_MOD_MODEM, req, RilErr(rc), NULL, 0);
++        return;
++    }
++    if (cur == DMS_MODE_OFFLINE || cur == DMS_MODE_RESET || cur == DMS_MODE_SHUTTING_DOWN ||
++        cur == DMS_MODE_FACTORY_TEST) {
++        LOGE("modem in operating mode %{public}u: radio power cannot change", cur);
++        RilRespond(RIL_MOD_MODEM, req, HRIL_ERR_GENERIC_FAILURE, NULL, 0);
++        return;
++    }
++    if (cur != target) {
++        rc = SetMode(target);
++        if (rc != 0) {
++            LOGE("set operating mode %{public}u: %{public}d", target, rc);
++            RilRespond(RIL_MOD_MODEM, req, RilErr(rc), NULL, 0);
++            return;
++        }
++    }
++    RilRespond(RIL_MOD_MODEM, req, HRIL_ERR_SUCCESS, NULL, 0);
++    UpdateRadio(ModeToRadio(target), true);
++}
++
++static void RespondId(const ReqDataInfo *req, uint8_t tlv)
++{
++    QmiResp resp;
++    char id[64] = { 0 };
++    int rc = QmiRequest(QMI_SVC_DMS, DMS_GET_IDS, NULL, &resp, QMI_TIMEOUT_MS);
++    bool have = rc == 0 && QmiTlvString(resp.body, resp.len, tlv, id, sizeof(id)) && id[0] != '\0';
++    QmiRespFree(&resp);
++    if (!have) {
++        RilRespond(RIL_MOD_MODEM, req, rc != 0 ? RilErr(rc) : HRIL_ERR_GENERIC_FAILURE, NULL, 0);
++        return;
++    }
++    RilRespond(RIL_MOD_MODEM, req, HRIL_ERR_SUCCESS, id, strlen(id));
++}
++
++static void ReqGetImei(const ReqDataInfo *req)
++{
++    RespondId(req, DMS_TLV_IMEI);
++}
++
++static void ReqGetImeiSv(const ReqDataInfo *req)
++{
++    RespondId(req, DMS_TLV_IMEISV);
++}
++
++static void ReqGetMeid(const ReqDataInfo *req)
++{
++    RespondId(req, DMS_TLV_MEID);
++}
++
++static int GetRevision(char *out, size_t outLen)
++{
++    QmiResp resp;
++    int rc = QmiRequest(QMI_SVC_DMS, DMS_GET_REVISION, NULL, &resp, QMI_TIMEOUT_MS);
++    if (rc == 0 && !QmiTlvString(resp.body, resp.len, 0x01, out, outLen)) {
++        rc = QMI_ERR_MALFORMED;
++    }
++    QmiRespFree(&resp);
++    return rc;
++}
++
++static void ReqGetBasebandVersion(const ReqDataInfo *req)
++{
++    char rev[256] = { 0 };
++    int rc = GetRevision(rev, sizeof(rev));
++    if (rc != 0 || rev[0] == '\0') {
++        RilRespond(RIL_MOD_MODEM, req, rc != 0 ? RilErr(rc) : HRIL_ERR_GENERIC_FAILURE, NULL, 0);
++        return;
++    }
++    RilRespond(RIL_MOD_MODEM, req, HRIL_ERR_SUCCESS, rev, strlen(rev));
++}
++
++static void ReqGetVoiceRadioTechnology(const ReqDataInfo *req)
++{
++    HRilVoiceRadioInfo info;
++    int rc = NetworkVoiceRadioInfo(&info);
++    if (rc != 0) {
++        RilRespond(RIL_MOD_MODEM, req, RilErr(rc), NULL, 0);
++        return;
++    }
++    RilRespond(RIL_MOD_MODEM, req, HRIL_ERR_SUCCESS, &info, sizeof(info));
++}
++
++static void ReqShutDown(const ReqDataInfo *req)
++{
++    int rc = SetMode(DMS_MODE_LOW_POWER);
++    RilRespond(RIL_MOD_MODEM, req, RilErr(rc), NULL, 0);
++    if (rc == 0) {
++        UpdateRadio(HRIL_RADIO_POWER_STATE_OFF, false);
++    }
++}
++
++void ModemServiceChanged(bool up)
++{
++    if (!up && !QmiIsUp(QMI_SVC_DMS)) {
++        UpdateRadio(HRIL_RADIO_POWER_STATE_UNAVAILABLE, false);
++        return;
++    }
++    QmiMsg m;
++    QmiMsgInit(&m);
++    QmiMsgU8(&m, 0x14, 1); /* operating mode reporting */
++    int rc = QmiRequest(QMI_SVC_DMS, DMS_SET_EVENT_REPORT, &m, NULL, QMI_TIMEOUT_MS);
++    if (rc != 0) {
++        LOGW("DMS event report registration: %{public}d", rc);
++    }
++    char rev[256] = { 0 };
++    if (GetRevision(rev, sizeof(rev)) == 0) {
++        LOGI("baseband %{public}s", rev);
++    }
++    uint8_t mode = 0;
++    rc = QueryMode(&mode);
++    if (rc != 0) {
++        return;
++    }
++    LOGI("DMS operating mode %{public}u", mode);
++    pthread_mutex_lock(&g_modemLock);
++    int wanted = g_wantedMode;
++    pthread_mutex_unlock(&g_modemLock);
++    /* a SetRadioState that came before the modem was up (or before a modem restart) */
++    if (wanted >= 0 && wanted != mode && (mode == DMS_MODE_ONLINE || mode == DMS_MODE_LOW_POWER ||
++        mode == DMS_MODE_PERSISTENT_LOW_POWER || mode == DMS_MODE_MODE_ONLY_LOW_POWER)) {
++        rc = SetMode((uint8_t)wanted);
++        LOGI("applying requested operating mode %{public}d: %{public}d", wanted, rc);
++        if (rc == 0) {
++            mode = (uint8_t)wanted;
++        }
++    }
++    UpdateRadio(ModeToRadio(mode), true);
++}
++
++void ModemIndication(uint16_t msgId, const uint8_t *body, size_t len)
++{
++    uint8_t mode = 0;
++    if (msgId == DMS_EVENT_REPORT_IND && QmiTlvU8(body, len, 0x14, &mode)) {
++        UpdateRadio(ModeToRadio(mode), false);
++    }
++}
++
++const HRilModemReq g_rilModemOps = {
++    .SetRadioState = ReqSetRadioState,
++    .GetRadioState = ReqGetRadioState,
++    .GetImei = ReqGetImei,
++    .GetImeiSv = ReqGetImeiSv,
++    .GetMeid = ReqGetMeid,
++    .GetVoiceRadioTechnology = ReqGetVoiceRadioTechnology,
++    .GetBasebandVersion = ReqGetBasebandVersion,
++    .ShutDown = ReqShutDown,
++};
+diff --git a/sdm845/hardware/ril/ril_network.c b/sdm845/hardware/ril/ril_network.c
+new file mode 100644
+index 0000000..846e865
+--- /dev/null
++++ b/sdm845/hardware/ril/ril_network.c
+@@ -0,0 +1,776 @@
++/*
++ * Network ops on QMI NAS (0x03): registration (serving system), operator, signal strength, the serving cell,
++ * selection mode / preferred network (read only) and a manual network scan. Registration and signal changes come
++ * as NAS indications and go to ril_adapter as CS/PS registration and signal notifications.
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "ril_qmi.h"
++
++#define NAS_REGISTER_INDICATIONS 0x0003
++#define NAS_NETWORK_SCAN 0x0021
++#define NAS_GET_SERVING_SYSTEM 0x0024
++#define NAS_SERVING_SYSTEM_IND 0x0024
++#define NAS_GET_SYSTEM_SELECTION_PREF 0x0034
++#define NAS_GET_SIGNAL_INFO 0x004F
++#define NAS_CONFIG_SIGNAL_INFO 0x0050
++#define NAS_SIGNAL_INFO_IND 0x0051
++
++#define NAS_REG_NOT_REGISTERED 0
++#define NAS_REG_REGISTERED 1
++#define NAS_REG_SEARCHING 2
++#define NAS_REG_DENIED 3
++
++#define NAS_ATTACH_DETACHED 2
++
++#define NAS_RI_CDMA_1X 0x01
++#define NAS_RI_CDMA_EVDO 0x02
++#define NAS_RI_GSM 0x04
++#define NAS_RI_UMTS 0x05
++#define NAS_RI_LTE 0x08
++#define NAS_RI_TDSCDMA 0x09
++#define NAS_RI_NR5G 0x0C
++
++#define NAS_ROAMING_ON 0
++
++#define NAS_SERVICE_LIMITED 1
++#define NAS_SERVICE_LIMITED_REGIONAL 3
++
++#define NAS_NET_CURRENT_SERVING (1u << 0)
++#define NAS_NET_AVAILABLE (1u << 1)
++#define NAS_NET_FORBIDDEN (1u << 4)
++
++#define NAS_SCAN_GSM_UMTS_LTE 0x07
++#define NAS_SCAN_RESULT_SUCCESS 0
++
++#define NAS_MODE_GSM (1u << 2)
++#define NAS_MODE_UMTS (1u << 3)
++#define NAS_MODE_LTE (1u << 4)
++
++#define MAX_RATS 16
++#define MAX_SCAN_RESULTS 32
++
++/* 3GPP TS 27.007 +COPS status and access technology, as ril_adapter's AT library reports them */
++#define COPS_UNKNOWN 0
++#define COPS_AVAILABLE 1
++#define COPS_CURRENT 2
++#define COPS_FORBIDDEN 3
++#define ACT_GSM 0
++#define ACT_UTRAN 2
++#define ACT_EUTRAN 7
++#define ACT_NR 12
++
++typedef struct {
++    bool valid;
++    uint8_t regState;
++    uint8_t csAttach;
++    uint8_t psAttach;
++    uint8_t nRats;
++    int8_t rats[MAX_RATS];
++    bool haveRoaming;
++    uint8_t roaming;
++    bool havePlmn;
++    uint16_t mcc;
++    uint16_t mnc;
++    char desc[64];
++    bool mnc3;
++    bool haveLac;
++    uint16_t lac;
++    bool haveCid;
++    uint32_t cid;
++    bool haveTac;
++    uint16_t tac;
++    bool haveStatus;
++    uint8_t svcStatus;
++} Serving;
++
++/* the serving-system TLVs that differ between the Get response and the indication */
++typedef struct {
++    uint8_t lac;
++    uint8_t cid;
++    uint8_t detailedStatus;
++    uint8_t lteTac;
++    uint8_t mncPcs;
++    uint8_t plmnNotChanged; /* 0: none */
++} ServingTlvs;
++
++static const ServingTlvs RESP_TLVS = { 0x1C, 0x1D, 0x21, 0x24, 0x27, 0 };
++static const ServingTlvs IND_TLVS = { 0x1D, 0x1E, 0x22, 0x25, 0x29, 0x27 };
++
++static pthread_mutex_t g_netLock = PTHREAD_MUTEX_INITIALIZER;
++static Serving g_serving;     /* the last serving system seen */
++static bool g_scanBusy;
++
++static void ParseServing(const uint8_t *b, size_t len, const ServingTlvs *t, Serving *s)
++{
++    memset(s, 0, sizeof(*s));
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(b, len, 0x01, &l);
++    if (v == NULL || l < 5) {
++        return;
++    }
++    s->valid = true;
++    s->regState = v[0];
++    s->csAttach = v[1];
++    s->psAttach = v[2];
++    uint8_t n = v[4];
++    for (uint8_t i = 0; i < n && i < MAX_RATS && 5u + i < l; i++) {
++        s->rats[s->nRats++] = (int8_t)v[5 + i];
++    }
++    s->haveRoaming = QmiTlvU8(b, len, 0x10, &s->roaming);
++    v = QmiTlv(b, len, 0x12, &l);
++    if (v != NULL && l >= 5) {
++        s->havePlmn = true;
++        s->mcc = RdU16(v);
++        s->mnc = RdU16(v + 2);
++        size_t dl = v[4] < l - 5u ? v[4] : l - 5u;
++        size_t k = 0;
++        for (size_t i = 0; i < dl && k + 1 < sizeof(s->desc); i++) {
++            uint8_t c = v[5 + i];
++            if (c >= 0x20 && c < 0x7f) {
++                s->desc[k++] = (char)c; /* the name's encoding is not given: keep printable ASCII */
++            }
++        }
++        s->desc[k] = '\0';
++    }
++    v = QmiTlv(b, len, t->mncPcs, &l);
++    if (v != NULL && l >= 5) {
++        s->mnc3 = v[4] != 0;
++    }
++    if (s->mnc > 99) {
++        s->mnc3 = true;
++    }
++    s->haveLac = QmiTlvU16(b, len, t->lac, &s->lac);
++    s->haveCid = QmiTlvU32(b, len, t->cid, &s->cid);
++    s->haveTac = QmiTlvU16(b, len, t->lteTac, &s->tac);
++    s->haveStatus = QmiTlvU8(b, len, t->detailedStatus, &s->svcStatus);
++}
++
++static int8_t BestRat(const Serving *s)
++{
++    static const int8_t order[] = { NAS_RI_NR5G, NAS_RI_LTE, NAS_RI_TDSCDMA, NAS_RI_UMTS, NAS_RI_GSM,
++        NAS_RI_CDMA_EVDO, NAS_RI_CDMA_1X };
++    for (size_t i = 0; i < sizeof(order); i++) {
++        for (uint8_t k = 0; k < s->nRats; k++) {
++            if (s->rats[k] == order[i]) {
++                return order[i];
++            }
++        }
++    }
++    return 0;
++}
++
++static HRilRadioTech RadioTech(int8_t rat)
++{
++    switch (rat) {
++        case NAS_RI_GSM:
++            return RADIO_TECHNOLOGY_GSM;
++        case NAS_RI_UMTS:
++            return RADIO_TECHNOLOGY_WCDMA;
++        case NAS_RI_LTE:
++            return RADIO_TECHNOLOGY_LTE;
++        case NAS_RI_TDSCDMA:
++            return RADIO_TECHNOLOGY_TD_SCDMA;
++        case NAS_RI_NR5G:
++            return RADIO_TECHNOLOGY_NR;
++        case NAS_RI_CDMA_1X:
++            return RADIO_TECHNOLOGY_1XRTT;
++        case NAS_RI_CDMA_EVDO:
++            return RADIO_TECHNOLOGY_EVDO;
++        default:
++            return RADIO_TECHNOLOGY_UNKNOWN;
++    }
++}
++
++static bool Registered(const Serving *s)
++{
++    return s->valid && s->regState == NAS_REG_REGISTERED;
++}
++
++static bool Roaming(const Serving *s)
++{
++    return s->haveRoaming && s->roaming == NAS_ROAMING_ON;
++}
++
++static HRilRegStatus RegStatus(const Serving *s, HRilRegType type)
++{
++    if (!s->valid) {
++        return NO_REG_MT_NO_SEARCH;
++    }
++    if (s->regState == NAS_REG_REGISTERED) {
++        if (type == PS_REG_TYPE && s->psAttach == NAS_ATTACH_DETACHED) {
++            return NO_REG_MT_NO_SEARCH;
++        }
++        return Roaming(s) ? REG_MT_ROAMING : REG_MT_HOME;
++    }
++    if (s->regState == NAS_REG_DENIED) {
++        return REG_MT_REJECTED;
++    }
++    /* camped without registration (no SIM, or rejected SIM): emergency calls only */
++    if (s->haveStatus && (s->svcStatus == NAS_SERVICE_LIMITED || s->svcStatus == NAS_SERVICE_LIMITED_REGIONAL)) {
++        return REG_MT_EMERGENCY;
++    }
++    switch (s->regState) {
++        case NAS_REG_NOT_REGISTERED:
++            return NO_REG_MT_NO_SEARCH;
++        case NAS_REG_SEARCHING:
++            return NO_REG_MT_SEARCHING;
++        default:
++            return REG_MT_UNKNOWN;
++    }
++}
++
++static void BuildReg(const Serving *s, HRilRegType type, HRilRegMsgType msgType, HRilRegStatusInfo *r)
++{
++    memset(r, 0, sizeof(*r));
++    r->regType = type;
++    r->regMsgType = msgType;
++    r->notifyMode = REG_NOTIFY_STAT_LAC_CELLID;
++    r->regStatus = RegStatus(s, type);
++    int8_t rat = BestRat(s);
++    r->actType = RadioTech(rat);
++    if ((rat == NAS_RI_LTE || rat == NAS_RI_NR5G) && s->haveTac) {
++        r->lacCode = s->tac;
++    } else if (s->haveLac) {
++        r->lacCode = s->lac;
++    }
++    r->cellId = s->haveCid ? (int32_t)s->cid : 0;
++}
++
++static int GetServing(Serving *s)
++{
++    QmiResp resp;
++    int rc = QmiRequest(QMI_SVC_NAS, NAS_GET_SERVING_SYSTEM, NULL, &resp, QMI_TIMEOUT_MS);
++    if (rc == 0) {
++        ParseServing(resp.body, resp.len, &RESP_TLVS, s);
++        if (!s->valid) {
++            rc = QMI_ERR_MALFORMED;
++        } else {
++            pthread_mutex_lock(&g_netLock);
++            g_serving = *s;
++            pthread_mutex_unlock(&g_netLock);
++        }
++    }
++    QmiRespFree(&resp);
++    return rc;
++}
++
++static void RespondReg(const ReqDataInfo *req, HRilRegType type)
++{
++    Serving s;
++    HRilRegStatusInfo r;
++    int rc = GetServing(&s);
++    if (rc != 0) {
++        /* modem not up, or no serving-system info (e.g. low power): not registered, not an error */
++        LOGI("serving system: %{public}d; reporting not registered", rc);
++        memset(&s, 0, sizeof(s));
++    }
++    BuildReg(&s, type, REG_RESPONSE_TYPE, &r);
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, &r, sizeof(r));
++}
++
++static void ReqGetCsRegStatus(const ReqDataInfo *req)
++{
++    RespondReg(req, CS_REG_TYPE);
++}
++
++static void ReqGetPsRegStatus(const ReqDataInfo *req)
++{
++    RespondReg(req, PS_REG_TYPE);
++}
++
++static void Numeric(uint16_t mcc, uint16_t mnc, bool mnc3, char *out, size_t outLen)
++{
++    if (mnc3) {
++        snprintf(out, outLen, "%03u%03u", mcc % 1000u, mnc % 1000u);
++    } else {
++        snprintf(out, outLen, "%03u%02u", mcc % 1000u, mnc % 100u);
++    }
++}
++
++static void ReqGetOperatorInfo(const ReqDataInfo *req)
++{
++    Serving s;
++    char numeric[8] = { 0 };
++    char name[64] = { 0 };
++    int rc = GetServing(&s);
++    if (rc == 0 && Registered(&s) && s.havePlmn && s.mcc != 0 && s.mcc != 0xffff) {
++        Numeric(s.mcc, s.mnc, s.mnc3, numeric, sizeof(numeric));
++        snprintf(name, sizeof(name), "%s", s.desc[0] != '\0' ? s.desc : numeric);
++    }
++    const char *resp[3] = { name, name, numeric }; /* long, short, numeric */
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, resp, sizeof(resp));
++}
++
++/* NAS signal TLVs (Get Signal Info response and Signal Info indication share them) into dBm values */
++static void ParseSignal(const uint8_t *b, size_t len, HRilRssi *r)
++{
++    uint16_t l = 0;
++    const uint8_t *v;
++    memset(r, 0, sizeof(*r));
++    r->gsmRssi.ber = 99;
++    r->wcdmaRssi.ber = 99;
++    /* CDMA/EVDO (0x10/0x11) and TD-SCDMA are not reported: not used by the target networks */
++    v = QmiTlv(b, len, 0x12, &l);
++    if (v != NULL && l >= 1) {
++        r->gsmRssi.rxlev = (int8_t)v[0];
++    }
++    v = QmiTlv(b, len, 0x13, &l);
++    if (v != NULL && l >= 3) {
++        int32_t ecio = -(int16_t)RdU16(v + 1) / 2; /* units of -0.5 dB */
++        r->wcdmaRssi.rxlev = (int8_t)v[0];
++        r->wcdmaRssi.ecio = ecio;
++        r->wcdmaRssi.rscp = r->wcdmaRssi.rxlev + ecio;  /* RSCP = RSSI + Ec/Io, unless the modem gives it */
++        const uint8_t *rscp = QmiTlv(b, len, 0x19, &l);
++        if (rscp != NULL && l >= 2) {
++            r->wcdmaRssi.rscp = (int16_t)RdU16(rscp);
++        }
++    }
++    v = QmiTlv(b, len, 0x14, &l);
++    if (v != NULL && l >= 6) {
++        r->lteRssi.rxlev = (int8_t)v[0];
++        r->lteRssi.rsrq = (int8_t)v[1];
++        r->lteRssi.rsrp = (int16_t)RdU16(v + 2);
++        r->lteRssi.snr = (int16_t)RdU16(v + 4) / 10; /* units of 0.1 dB */
++    }
++    v = QmiTlv(b, len, 0x17, &l);
++    if (v != NULL && l >= 4) {
++        r->nrRssi.rsrp = (int16_t)RdU16(v);
++        r->nrRssi.sinr = (int16_t)RdU16(v + 2) / 10;
++        const uint8_t *rsrq = QmiTlv(b, len, 0x18, &l);
++        if (rsrq != NULL && l >= 2) {
++            r->nrRssi.rsrq = (int16_t)RdU16(rsrq);
++        }
++    }
++}
++
++static void ReqGetSignalStrength(const ReqDataInfo *req)
++{
++    HRilRssi r;
++    QmiResp resp;
++    int rc = QmiRequest(QMI_SVC_NAS, NAS_GET_SIGNAL_INFO, NULL, &resp, QMI_TIMEOUT_MS);
++    if (rc == 0) {
++        ParseSignal(resp.body, resp.len, &r);
++    } else {
++        /* no service, or the modem not up: all zero means no valid measurement (core_service wants < 0 dBm) */
++        ParseSignal(NULL, 0, &r);
++    }
++    QmiRespFree(&resp);
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, &r, sizeof(r));
++}
++
++static void ReqGetCurrentCellInfo(const ReqDataInfo *req)
++{
++    static CurrentCellInfoVendor none; /* ril_adapter wants a non-NULL list even with no item */
++    CurrentCellInfoVendor cell;
++    CurrentCellInfoList list = { 0, &none };
++    Serving s;
++    memset(&cell, 0, sizeof(cell));
++    if (GetServing(&s) == 0 && Registered(&s) && s.havePlmn) {
++        HRilRssi sig;
++        QmiResp resp;
++        int rc = QmiRequest(QMI_SVC_NAS, NAS_GET_SIGNAL_INFO, NULL, &resp, QMI_TIMEOUT_MS);
++        ParseSignal(rc == 0 ? resp.body : NULL, rc == 0 ? resp.len : 0, &sig);
++        QmiRespFree(&resp);
++        cell.mcc = s.mcc;
++        cell.mnc = s.mnc;
++        switch (BestRat(&s)) {
++            case NAS_RI_LTE:
++                cell.ratType = NETWORK_TYPE_LTE;
++                cell.ServiceCellParas.lte.cellId = (int32_t)s.cid;
++                cell.ServiceCellParas.lte.tac = s.tac;
++                cell.ServiceCellParas.lte.rsrp = sig.lteRssi.rsrp;
++                cell.ServiceCellParas.lte.rsrq = sig.lteRssi.rsrq;
++                cell.ServiceCellParas.lte.rssi = sig.lteRssi.rxlev;
++                list.itemNum = 1;
++                break;
++            case NAS_RI_UMTS:
++                cell.ratType = NETWORK_TYPE_WCDMA;
++                cell.ServiceCellParas.wcdma.cellId = (int32_t)s.cid;
++                cell.ServiceCellParas.wcdma.lac = s.lac;
++                cell.ServiceCellParas.wcdma.rscp = sig.wcdmaRssi.rscp;
++                cell.ServiceCellParas.wcdma.rxlev = sig.wcdmaRssi.rxlev;
++                cell.ServiceCellParas.wcdma.ecno = sig.wcdmaRssi.ecio;
++                list.itemNum = 1;
++                break;
++            case NAS_RI_GSM:
++                cell.ratType = NETWORK_TYPE_GSM;
++                cell.ServiceCellParas.gsm.cellId = (int32_t)s.cid;
++                cell.ServiceCellParas.gsm.lac = s.lac;
++                cell.ServiceCellParas.gsm.rxlev = sig.gsmRssi.rxlev;
++                list.itemNum = 1;
++                break;
++            default:
++                break;
++        }
++        if (list.itemNum == 1) {
++            list.currentCellInfo = &cell;
++        }
++    }
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, &list, sizeof(list));
++}
++
++static int GetSelectionPref(QmiResp *resp)
++{
++    return QmiRequest(QMI_SVC_NAS, NAS_GET_SYSTEM_SELECTION_PREF, NULL, resp, QMI_TIMEOUT_MS);
++}
++
++static void ReqGetNetworkSelectionMode(const ReqDataInfo *req)
++{
++    QmiResp resp;
++    uint8_t pref = 0;
++    int rc = GetSelectionPref(&resp);
++    if (rc == 0) {
++        (void)QmiTlvU8(resp.body, resp.len, 0x16, &pref);
++    }
++    QmiRespFree(&resp);
++    if (rc != 0) {
++        RilRespond(RIL_MOD_NETWORK, req, RilErr(rc), NULL, 0);
++        return;
++    }
++    int32_t mode = pref == 1 ? 1 : 0; /* HRilNetworkMode: 0 automatic, 1 manual */
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, &mode, sizeof(mode));
++}
++
++static void ReqGetPreferredNetwork(const ReqDataInfo *req)
++{
++    QmiResp resp;
++    uint16_t mask = 0;
++    int rc = GetSelectionPref(&resp);
++    bool have = rc == 0 && QmiTlvU16(resp.body, resp.len, 0x11, &mask);
++    QmiRespFree(&resp);
++    if (rc != 0) {
++        RilRespond(RIL_MOD_NETWORK, req, RilErr(rc), NULL, 0);
++        return;
++    }
++    uint16_t m = mask & (NAS_MODE_GSM | NAS_MODE_UMTS | NAS_MODE_LTE);
++    int32_t type = HRIL_NETWORK_AUTO;
++    if (have) {
++        if (m == (NAS_MODE_GSM | NAS_MODE_UMTS | NAS_MODE_LTE)) {
++            type = HRIL_NETWORK_LTE_WCDMA_GSM;
++        } else if (m == (NAS_MODE_UMTS | NAS_MODE_LTE)) {
++            type = HRIL_NETWORK_LTE_WCDMA;
++        } else if (m == NAS_MODE_LTE) {
++            type = HRIL_NETWORK_LTE;
++        } else if (m == (NAS_MODE_GSM | NAS_MODE_UMTS)) {
++            type = HRIL_NETWORK_WCDMA_GSM;
++        } else if (m == NAS_MODE_UMTS) {
++            type = HRIL_NETWORK_WCDMA;
++        } else if (m == NAS_MODE_GSM) {
++            type = HRIL_NETWORK_GSM;
++        }
++    }
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, &type, sizeof(type));
++}
++
++typedef struct {
++    AvailableOperInfo info;
++    char longName[64];
++    char numeric[8];
++} ScanEntry;
++
++static void *ScanThread(void *arg)
++{
++    const ReqDataInfo *req = (const ReqDataInfo *)arg;
++    QmiMsg m;
++    QmiResp resp;
++    static ScanEntry entries[MAX_SCAN_RESULTS]; /* only one scan runs at a time */
++    AvailableOperInfo *list[MAX_SCAN_RESULTS];
++    size_t count = 0;
++    QmiMsgInit(&m);
++    QmiMsgU8(&m, 0x10, NAS_SCAN_GSM_UMTS_LTE);
++    LOGI("network scan started");
++    int rc = QmiRequest(QMI_SVC_NAS, NAS_NETWORK_SCAN, &m, &resp, QMI_SCAN_TIMEOUT_MS);
++    uint32_t result = NAS_SCAN_RESULT_SUCCESS;
++    if (rc == 0 && QmiTlvU32(resp.body, resp.len, 0x13, &result) && result != NAS_SCAN_RESULT_SUCCESS) {
++        LOGW("network scan result %{public}u", result);
++    }
++    uint16_t l = 0;
++    const uint8_t *v = rc == 0 && result == NAS_SCAN_RESULT_SUCCESS ? QmiTlv(resp.body, resp.len, 0x10, &l) : NULL;
++    uint16_t rl = 0;
++    const uint8_t *rv = rc == 0 ? QmiTlv(resp.body, resp.len, 0x11, &rl) : NULL;
++    uint16_t nRat = (rv != NULL && rl >= 2) ? RdU16(rv) : 0;
++    uint16_t pl = 0;
++    const uint8_t *pv = rc == 0 ? QmiTlv(resp.body, resp.len, 0x12, &pl) : NULL; /* MNC PCS digit per network */
++    uint16_t nPcs = (pv != NULL && pl >= 2) ? RdU16(pv) : 0;
++    if (v != NULL && l >= 2) {
++        uint16_t n = RdU16(v);
++        size_t off = 2;
++        for (uint16_t i = 0; i < n && count < MAX_SCAN_RESULTS; i++) {
++            if (off + 6 > l) {
++                break;
++            }
++            uint16_t mcc = RdU16(v + off);
++            uint16_t mnc = RdU16(v + off + 2);
++            uint8_t status = v[off + 4];
++            uint8_t dl = v[off + 5];
++            off += 6;
++            if (off + dl > l) {
++                break;
++            }
++            ScanEntry *e = &entries[count];
++            memset(e, 0, sizeof(*e));
++            size_t k = 0;
++            for (size_t j = 0; j < dl && k + 1 < sizeof(e->longName); j++) {
++                uint8_t c = v[off + j];
++                if (c >= 0x20 && c < 0x7f) {
++                    e->longName[k++] = (char)c;
++                }
++            }
++            off += dl;
++            bool mnc3 = mnc > 99;
++            for (uint16_t j = 0; j < nPcs && 2u + (size_t)(j + 1) * 5 <= pl; j++) {
++                if (RdU16(pv + 2 + j * 5) == mcc && RdU16(pv + 2 + j * 5 + 2) == mnc) {
++                    mnc3 = mnc3 || pv[2 + j * 5 + 4] != 0;
++                    break;
++                }
++            }
++            Numeric(mcc, mnc, mnc3, e->numeric, sizeof(e->numeric));
++            if (e->longName[0] == '\0') {
++                snprintf(e->longName, sizeof(e->longName), "%s", e->numeric);
++            }
++            e->info.longName = e->longName;
++            e->info.shortName = e->longName;
++            e->info.numeric = e->numeric;
++            e->info.status = (status & NAS_NET_CURRENT_SERVING) ? COPS_CURRENT :
++                (status & NAS_NET_FORBIDDEN) ? COPS_FORBIDDEN :
++                (status & NAS_NET_AVAILABLE) ? COPS_AVAILABLE : COPS_UNKNOWN;
++            e->info.rat = ACT_GSM;
++            /* the RAT list has one entry per network entry, in the same order */
++            if (i < nRat && 2u + (size_t)(i + 1) * 5 <= rl && RdU16(rv + 2 + i * 5) == mcc &&
++                RdU16(rv + 2 + i * 5 + 2) == mnc) {
++                int8_t rat = (int8_t)rv[2 + i * 5 + 4];
++                e->info.rat = rat == NAS_RI_LTE ? ACT_EUTRAN : rat == NAS_RI_UMTS ? ACT_UTRAN :
++                    rat == NAS_RI_NR5G ? ACT_NR : ACT_GSM;
++            }
++            list[count] = &e->info;
++            count++;
++        }
++    }
++    QmiRespFree(&resp);
++    LOGI("network scan: %{public}d, %{public}zu networks", rc, count);
++    if (count == 0) {
++        RilRespond(RIL_MOD_NETWORK, req, rc != 0 ? RilErr(rc) : HRIL_ERR_NETWORK_SEARCHING_INTERRUPTED, NULL, 0);
++    } else {
++        RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, list, count * sizeof(list[0]));
++    }
++    pthread_mutex_lock(&g_netLock);
++    g_scanBusy = false;
++    pthread_mutex_unlock(&g_netLock);
++    return NULL;
++}
++
++/* a manual scan takes up to minutes: it runs on its own thread so ril_adapter's request dispatch is not held */
++static void ReqGetNetworkSearchInformation(const ReqDataInfo *req)
++{
++    pthread_mutex_lock(&g_netLock);
++    if (g_scanBusy) {
++        pthread_mutex_unlock(&g_netLock);
++        RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_NETWORK_SEARCHING, NULL, 0);
++        return;
++    }
++    g_scanBusy = true;
++    pthread_mutex_unlock(&g_netLock);
++    pthread_attr_t attr;
++    pthread_t t;
++    pthread_attr_init(&attr);
++    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++    int rc = pthread_create(&t, &attr, ScanThread, (void *)req);
++    pthread_attr_destroy(&attr);
++    if (rc != 0) {
++        LOGE("network scan thread: %{public}d", rc);
++        pthread_mutex_lock(&g_netLock);
++        g_scanBusy = false;
++        pthread_mutex_unlock(&g_netLock);
++        RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_GENERIC_FAILURE, NULL, 0);
++    }
++}
++
++static void ReqSetLocateUpdates(const ReqDataInfo *req, HRilRegNotifyMode mode)
++{
++    (void)mode; /* registration indications always carry LAC and cell id */
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, NULL, 0);
++}
++
++static void ReqSetNotificationFilter(const ReqDataInfo *req, const int32_t *filter)
++{
++    (void)filter;
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, NULL, 0);
++}
++
++static void ReqSetDeviceState(const ReqDataInfo *req, const int32_t *type, const int32_t *state)
++{
++    (void)type;
++    (void)state;
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, NULL, 0);
++}
++
++static void ReqGetRrcConnectionState(const ReqDataInfo *req)
++{
++    int32_t state = 0; /* idle: no data or calls in P1 */
++    RilRespond(RIL_MOD_NETWORK, req, HRIL_ERR_SUCCESS, &state, sizeof(state));
++}
++
++static const char *SysModeName(int8_t rat, HRilSysMode *mode)
++{
++    switch (rat) {
++        case NAS_RI_LTE:
++            *mode = HRIL_LTE_MODE;
++            return "LTE";
++        case NAS_RI_UMTS:
++            *mode = HRIL_WCDMA_MODE;
++            return "WCDMA";
++        case NAS_RI_GSM:
++            *mode = HRIL_GSM_MODE;
++            return "GSM";
++        case NAS_RI_TDSCDMA:
++            *mode = HRIL_TDSCDMA_MODE;
++            return "TD-SCDMA";
++        case NAS_RI_NR5G:
++            *mode = HRIL_NR_MODE;
++            return "NR";
++        case NAS_RI_CDMA_1X:
++        case NAS_RI_CDMA_EVDO:
++            *mode = HRIL_CDMA_MODE;
++            return "CDMA";
++        default:
++            *mode = HRIL_NO_SYSMODE_SERVICE;
++            return "NO SERVICE";
++    }
++}
++
++static void BuildVoiceRadio(const Serving *s, HRilVoiceRadioInfo *info)
++{
++    memset(info, 0, sizeof(*info));
++    int8_t rat = BestRat(s);
++    HRilRegStatus reg = RegStatus(s, CS_REG_TYPE);
++    info->srvStatus = (reg == REG_MT_HOME || reg == REG_MT_ROAMING) ? HRIL_SERVICE_VALID :
++        (reg == REG_MT_EMERGENCY ? HRIL_RESTRICTED_SERVICE : HRIL_NO_SRV_SERVICE);
++    bool cs = Registered(s) && s->csAttach != NAS_ATTACH_DETACHED;
++    bool ps = Registered(s) && s->psAttach != NAS_ATTACH_DETACHED;
++    info->srvDomain = cs && ps ? HRIL_CS_PS_SERVICE : cs ? HRIL_CS_SERVICE : ps ? HRIL_PS_SERVICE :
++        HRIL_NO_DOMAIN_SERVICE;
++    info->roamStatus = !Registered(s) ? HRIL_ROAM_UNKNOWN : (Roaming(s) ? HRIL_ROAMING : HRIL_NO_ROAM);
++    info->simStatus = SimCardReady() ? HRIL_USIM_VALID : HRIL_NO_USIM;
++    info->lockStatus = HRIL_SIM_CARD_UNLOCK;
++    info->sysModeName = (char *)SysModeName(rat, &info->sysMode);
++    info->actType = RadioTech(rat);
++    info->actName = info->sysModeName;
++}
++
++int NetworkVoiceRadioInfo(HRilVoiceRadioInfo *info)
++{
++    Serving s;
++    if (GetServing(&s) != 0) {
++        memset(&s, 0, sizeof(s)); /* no serving-system info: no service */
++    }
++    BuildVoiceRadio(&s, info);
++    return 0;
++}
++
++static void NotifyServing(const Serving *s)
++{
++    HRilRegStatusInfo cs;
++    HRilRegStatusInfo ps;
++    BuildReg(s, CS_REG_TYPE, REG_NOTIFY_TYPE, &cs);
++    BuildReg(s, PS_REG_TYPE, REG_NOTIFY_TYPE, &ps);
++    RilNotify(RIL_MOD_NETWORK, HNOTI_NETWORK_CS_REG_STATUS_UPDATED, &cs, sizeof(cs));
++    RilNotify(RIL_MOD_NETWORK, HNOTI_NETWORK_PS_REG_STATUS_UPDATED, &ps, sizeof(ps));
++}
++
++void NetworkServiceChanged(bool up)
++{
++    Serving s;
++    memset(&s, 0, sizeof(s));
++    if (up) {
++        QmiMsg m;
++        QmiMsgInit(&m);
++        QmiMsgU8(&m, 0x13, 1); /* serving system */
++        QmiMsgU8(&m, 0x19, 1); /* signal info */
++        QmiMsgU8(&m, 0x18, 0); /* system info: not used */
++        int rc = QmiRequest(QMI_SVC_NAS, NAS_REGISTER_INDICATIONS, &m, NULL, QMI_TIMEOUT_MS);
++        if (rc != 0) {
++            LOGW("NAS indications: %{public}d; retrying with serving system only", rc);
++            QmiMsgInit(&m);
++            QmiMsgU8(&m, 0x13, 1);
++            (void)QmiRequest(QMI_SVC_NAS, NAS_REGISTER_INDICATIONS, &m, NULL, QMI_TIMEOUT_MS);
++        }
++        /* signal indications when a threshold is crossed (dBm) */
++        static const int8_t rssi[] = { -113, -105, -97, -89, -81 };
++        static const int16_t rsrp[] = { -125, -115, -105, -95, -85 };
++        uint8_t rb[1 + sizeof(rssi)];
++        uint8_t pb[1 + sizeof(rsrp)];
++        rb[0] = (uint8_t)sizeof(rssi);
++        memcpy(rb + 1, rssi, sizeof(rssi));
++        pb[0] = (uint8_t)(sizeof(rsrp) / sizeof(rsrp[0]));
++        for (size_t i = 0; i < sizeof(rsrp) / sizeof(rsrp[0]); i++) {
++            pb[1 + i * 2] = (uint8_t)((uint16_t)rsrp[i] & 0xff);
++            pb[2 + i * 2] = (uint8_t)((uint16_t)rsrp[i] >> 8);
++        }
++        QmiMsgInit(&m);
++        QmiMsgTlv(&m, 0x10, rb, sizeof(rb));
++        QmiMsgTlv(&m, 0x16, pb, sizeof(pb));
++        rc = QmiRequest(QMI_SVC_NAS, NAS_CONFIG_SIGNAL_INFO, &m, NULL, QMI_TIMEOUT_MS);
++        if (rc != 0) {
++            LOGW("NAS signal thresholds: %{public}d", rc);
++        }
++        if (GetServing(&s) == 0) {
++            LOGI("NAS up: registration %{public}u, RAT %{public}d", s.regState, BestRat(&s));
++        }
++    } else {
++        pthread_mutex_lock(&g_netLock);
++        memset(&g_serving, 0, sizeof(g_serving));
++        pthread_mutex_unlock(&g_netLock);
++    }
++    NotifyServing(&s);
++}
++
++void NetworkIndication(uint16_t msgId, const uint8_t *body, size_t len)
++{
++    if (msgId == NAS_SERVING_SYSTEM_IND) {
++        Serving s;
++        ParseServing(body, len, &IND_TLVS, &s);
++        if (!s.valid) {
++            return;
++        }
++        uint8_t same = 0;
++        pthread_mutex_lock(&g_netLock);
++        int8_t oldRat = BestRat(&g_serving);
++        if (!s.havePlmn && QmiTlvU8(body, len, IND_TLVS.plmnNotChanged, &same) && same && g_serving.havePlmn) {
++            s.havePlmn = true;
++            s.mcc = g_serving.mcc;
++            s.mnc = g_serving.mnc;
++            s.mnc3 = g_serving.mnc3;
++            memcpy(s.desc, g_serving.desc, sizeof(s.desc));
++        }
++        g_serving = s;
++        pthread_mutex_unlock(&g_netLock);
++        NotifyServing(&s);
++        if (BestRat(&s) != oldRat) {
++            HRilVoiceRadioInfo info;
++            BuildVoiceRadio(&s, &info);
++            RilNotify(RIL_MOD_MODEM, HNOTI_MODEM_VOICE_TECH_UPDATED, &info, sizeof(info));
++        }
++    } else if (msgId == NAS_SIGNAL_INFO_IND) {
++        HRilRssi r;
++        ParseSignal(body, len, &r);
++        RilNotify(RIL_MOD_NETWORK, HNOTI_NETWORK_SIGNAL_STRENGTH_UPDATED, &r, sizeof(r));
++    }
++}
++
++const HRilNetworkReq g_rilNetworkOps = {
++    .GetSignalStrength = ReqGetSignalStrength,
++    .GetCsRegStatus = ReqGetCsRegStatus,
++    .GetPsRegStatus = ReqGetPsRegStatus,
++    .GetOperatorInfo = ReqGetOperatorInfo,
++    .GetCurrentCellInfo = ReqGetCurrentCellInfo,
++    .GetNetworkSearchInformation = ReqGetNetworkSearchInformation,
++    .GetNetworkSelectionMode = ReqGetNetworkSelectionMode,
++    .GetPreferredNetwork = ReqGetPreferredNetwork,
++    .SetLocateUpdates = ReqSetLocateUpdates,
++    .SetNotificationFilter = ReqSetNotificationFilter,
++    .SetDeviceState = ReqSetDeviceState,
++    .GetRrcConnectionState = ReqGetRrcConnectionState,
++};
+diff --git a/sdm845/hardware/ril/ril_qmi.h b/sdm845/hardware/ril/ril_qmi.h
+new file mode 100644
+index 0000000..a9bfa91
+--- /dev/null
++++ b/sdm845/hardware/ril/ril_qmi.h
+@@ -0,0 +1,111 @@
++/*
++ * libril_vendor_qmi.z.so for the OnePlus 6 (OpenHarmony): the RIL vendor library OH's ril_adapter loads
++ * (const.sys.radio.vendorlib.path, symbol RilInitOps), on the SDM845 modem's QMI services over QRTR.
++ *
++ * Scope (phase P1): SIM card status and network registration. QMI DMS (0x02), NAS (0x03) and UIM (0x0B) only;
++ * no WDS, WMS or VOICE: call, SMS and data ops are left out, so ril_adapter answers them "vendor not implemented".
++ */
++#ifndef RIL_QMI_H
++#define RIL_QMI_H
++
++#include <pthread.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "hilog/log.h"
++#include "hril.h"
++#include "hril_notification.h"
++
++#define RIL_QMI_DOMAIN 0xD001F08
++#define RIL_QMI_TAG "RilQmi"
++#define LOGI(fmt, ...) HiLogPrint(LOG_CORE, LOG_INFO, RIL_QMI_DOMAIN, RIL_QMI_TAG, fmt, ##__VA_ARGS__)
++#define LOGW(fmt, ...) HiLogPrint(LOG_CORE, LOG_WARN, RIL_QMI_DOMAIN, RIL_QMI_TAG, fmt, ##__VA_ARGS__)
++#define LOGE(fmt, ...) HiLogPrint(LOG_CORE, LOG_ERROR, RIL_QMI_DOMAIN, RIL_QMI_TAG, fmt, ##__VA_ARGS__)
++
++/* ---- QMI transport over QRTR (qmi_transport.c) ---- */
++
++enum QmiSvc { QMI_SVC_DMS = 0, QMI_SVC_NAS, QMI_SVC_UIM, QMI_SVC_COUNT };
++
++/* request results: 0, a QMI error code (> 0, from the response's result TLV), or a transport failure (< 0) */
++#define QMI_ERR_DOWN (-1)      /* the service is not on QRTR (modem down, or not booted yet) */
++#define QMI_ERR_SEND (-2)
++#define QMI_ERR_TIMEOUT (-3)
++#define QMI_ERR_NOMEM (-4)
++#define QMI_ERR_MALFORMED (-5) /* a response without a result TLV */
++#define QMI_ERR_FAILED 0xffff  /* result "failure" with error code 0 */
++
++#define QMI_TIMEOUT_MS 5000
++#define QMI_SCAN_TIMEOUT_MS 180000
++#define QMI_STARTUP_GRACE_MS 60000 /* after this, a service that never appeared counts as absent */
++
++typedef struct {
++    uint8_t buf[1024];
++    size_t len;
++    bool overflow;
++} QmiMsg;
++
++typedef struct {
++    uint8_t *body; /* the response's TLVs (malloc'd; QmiRespFree) */
++    size_t len;
++} QmiResp;
++
++typedef void (*QmiIndicationFn)(int svc, uint16_t msgId, const uint8_t *body, size_t len);
++/* both called on the worker thread (they may make requests). onService(svc, false) also comes once when a service
++ * has not appeared within QMI_STARTUP_GRACE_MS. */
++typedef void (*QmiServiceFn)(int svc, bool up);
++
++int QmiStart(QmiIndicationFn onIndication, QmiServiceFn onService);
++bool QmiIsUp(int svc);
++bool QmiStartupGraceOver(void);
++void QmiMsgInit(QmiMsg *m);
++void QmiMsgTlv(QmiMsg *m, uint8_t type, const void *value, uint16_t len);
++void QmiMsgU8(QmiMsg *m, uint8_t type, uint8_t v);
++/* sends a request and waits for its response; resp (may be NULL) gets the TLVs even when the result is an error */
++int QmiRequest(int svc, uint16_t msgId, const QmiMsg *req, QmiResp *resp, int timeoutMs);
++void QmiRespFree(QmiResp *resp);
++const uint8_t *QmiTlv(const uint8_t *body, size_t len, uint8_t type, uint16_t *tlvLen);
++bool QmiTlvU8(const uint8_t *body, size_t len, uint8_t type, uint8_t *out);
++bool QmiTlvU16(const uint8_t *body, size_t len, uint8_t type, uint16_t *out);
++bool QmiTlvU32(const uint8_t *body, size_t len, uint8_t type, uint32_t *out);
++/* a whole-TLV string, NUL-terminated into out */
++bool QmiTlvString(const uint8_t *body, size_t len, uint8_t type, char *out, size_t outLen);
++
++/* ---- the RIL side (ril_vendor_qmi.c) ---- */
++
++void RilRespond(int module, const ReqDataInfo *req, int32_t err, const void *data, size_t len);
++void RilNotify(int module, int32_t notifyId, const void *data, size_t len);
++int32_t RilErr(int qmiRet);
++enum RilModule { RIL_MOD_MODEM, RIL_MOD_SIM, RIL_MOD_NETWORK };
++
++/* modem (ril_modem.c) */
++extern const HRilModemReq g_rilModemOps;
++void ModemServiceChanged(bool up);
++void ModemIndication(uint16_t msgId, const uint8_t *body, size_t len);
++bool ModemRadioOn(void);
++
++/* SIM (ril_sim.c) */
++extern const HRilSimReq g_rilSimOps;
++void SimServiceChanged(bool up);
++void SimIndication(uint16_t msgId, const uint8_t *body, size_t len);
++bool SimCardReady(void);
++
++/* network (ril_network.c) */
++extern const HRilNetworkReq g_rilNetworkOps;
++void NetworkServiceChanged(bool up);
++void NetworkIndication(uint16_t msgId, const uint8_t *body, size_t len);
++/* for GetVoiceRadioTechnology: the serving system as an HRilVoiceRadioInfo (static strings) */
++int NetworkVoiceRadioInfo(HRilVoiceRadioInfo *info);
++
++/* little-endian readers */
++static inline uint16_t RdU16(const uint8_t *p)
++{
++    return (uint16_t)(p[0] | (p[1] << 8));
++}
++
++static inline uint32_t RdU32(const uint8_t *p)
++{
++    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++#endif /* RIL_QMI_H */
+diff --git a/sdm845/hardware/ril/ril_sim.c b/sdm845/hardware/ril/ril_sim.c
+new file mode 100644
+index 0000000..59048e8
+--- /dev/null
++++ b/sdm845/hardware/ril/ril_sim.c
+@@ -0,0 +1,685 @@
++/*
++ * SIM ops on QMI UIM (0x0B): card status (card recognition), SIM file I/O for core_service's SIM file loading
++ * (READ BINARY, READ RECORD, GET RESPONSE), IMSI, the SC lock query. No PIN entry, STK or APDU channels (P1).
++ *
++ * No card (the pool phones): UIM reports the card ABSENT (or ERROR), which is HRIL_SIM_NOT_INSERTED; until UIM is
++ * on QRTR the state is HRIL_SIM_NOT_READY, and the library sends SIM_STATUS_CHANGED once it knows more.
++ */
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include "ril_qmi.h"
++
++#define UIM_READ_TRANSPARENT 0x0020
++#define UIM_READ_RECORD 0x0021
++#define UIM_GET_FILE_ATTRIBUTES 0x0024
++#define UIM_REGISTER_EVENTS 0x002E
++#define UIM_GET_CARD_STATUS 0x002F
++#define UIM_CARD_STATUS_IND 0x0032
++
++#define UIM_EVENT_CARD_STATUS (1u << 0)
++
++#define UIM_SESSION_PRIMARY_GW 0
++#define UIM_SESSION_CARD_SLOT_1 6
++#define UIM_SESSION_CARD_SLOT_2 7
++
++#define UIM_CARD_ABSENT 0
++#define UIM_CARD_PRESENT 1
++#define UIM_CARD_ERROR 2
++
++#define UIM_CARD_ERROR_POWER_DOWN 1
++
++#define UIM_APP_SIM 1
++#define UIM_APP_USIM 2
++
++#define UIM_APP_STATE_PIN_REQUIRED 2
++#define UIM_APP_STATE_PUK_REQUIRED 3
++#define UIM_APP_STATE_CHECK_PERSO 4
++#define UIM_APP_STATE_PIN1_BLOCKED 5
++#define UIM_APP_STATE_READY 7
++
++#define UIM_PERSO_CODE_REQUIRED 3
++#define UIM_PERSO_PUK_REQUIRED 4
++
++#define UIM_PIN_ENABLED_NOT_VERIFIED 1
++#define UIM_PIN_ENABLED_VERIFIED 2
++#define UIM_PIN_BLOCKED 4
++#define UIM_PIN_PERM_BLOCKED 5
++
++#define SIM_CMD_READ_BINARY 176
++#define SIM_CMD_READ_RECORD 178
++#define SIM_CMD_GET_RESPONSE 192
++
++#define EF_ICCID 0x2FE2
++#define EF_IMSI 0x6F07
++
++#define ICCID_MAX 24
++#define IMSI_MAX 16
++#define MAX_PATH_LEVELS 8
++
++typedef struct {
++    bool valid;      /* a card status TLV was parsed */
++    uint8_t cardIndex;
++    uint8_t cardState;
++    uint8_t cardError;
++    uint8_t upinState;
++    bool haveApp;
++    uint8_t appType;
++    uint8_t appState;
++    uint8_t persoState;
++    bool upinReplacesPin1;
++    uint8_t pin1State;
++} CardInfo;
++
++static pthread_mutex_t g_simLock = PTHREAD_MUTEX_INITIALIZER;
++static CardInfo g_card;                 /* the last card status seen (response or indication) */
++static int32_t g_lastKey = -2;          /* change detection for SIM_STATUS_CHANGED */
++static char g_iccid[ICCID_MAX];         /* cached while the card stays present */
++
++/* parses the UIM "Card Status" TLV (0x10): the primary GW application of the card that holds it. A truncated
++ * TLV leaves ci->valid false (reported as not ready, never as "no card"). */
++static void ParseCardStatus(const uint8_t *body, size_t len, CardInfo *ci)
++{
++    memset(ci, 0, sizeof(*ci));
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(body, len, 0x10, &l);
++    if (v == NULL || l < 9) {
++        return;
++    }
++    uint16_t gwPrimary = RdU16(v);
++    size_t off = 8;
++    uint8_t nCards = v[off++];
++    /* the OnePlus 6 has two SIM slots: the GW primary index names the card; without one, the first card present */
++    bool havePrimary = gwPrimary != 0xffff;
++    int wantCard = havePrimary ? (gwPrimary >> 8) : 0;
++    int wantApp = havePrimary ? (gwPrimary & 0xff) : -1;
++    bool foundPresent = false;
++    ci->cardState = UIM_CARD_ABSENT; /* also when the modem lists no card at all */
++    for (int c = 0; c < nCards; c++) {
++        if (off + 6 > l) {
++            return;
++        }
++        uint8_t state = v[off];
++        uint8_t upin = v[off + 1];
++        uint8_t err = v[off + 4];
++        uint8_t nApps = v[off + 5];
++        off += 6;
++        if (!havePrimary && !foundPresent && state == UIM_CARD_PRESENT) {
++            wantCard = c;
++            foundPresent = true;
++        }
++        if (c == wantCard) {
++            ci->cardIndex = (uint8_t)c;
++            ci->cardState = state;
++            ci->upinState = upin;
++            ci->cardError = err;
++        }
++        for (int a = 0; a < nApps; a++) {
++            if (off + 7 > l) {
++                return;
++            }
++            uint8_t type = v[off];
++            uint8_t appState = v[off + 1];
++            uint8_t perso = v[off + 2];
++            uint8_t aidLen = v[off + 6];
++            off += 7;
++            if (off + aidLen + 7 > l) {
++                return;
++            }
++            off += aidLen;
++            uint8_t upinReplaces = v[off];
++            uint8_t pin1 = v[off + 1];
++            off += 7;
++            bool gw = type == UIM_APP_SIM || type == UIM_APP_USIM;
++            bool pick = c == wantCard && (wantApp >= 0 ? a == wantApp : (gw && !ci->haveApp));
++            if (pick) {
++                ci->haveApp = true;
++                ci->appType = type;
++                ci->appState = appState;
++                ci->persoState = perso;
++                ci->upinReplacesPin1 = upinReplaces != 0;
++                ci->pin1State = pin1;
++            }
++        }
++    }
++    ci->valid = true;
++}
++
++static HRilSimState MapState(const CardInfo *ci)
++{
++    if (!ci->valid) {
++        return HRIL_SIM_NOT_READY;
++    }
++    if (ci->cardState == UIM_CARD_ERROR && ci->cardError == UIM_CARD_ERROR_POWER_DOWN) {
++        return HRIL_SIM_NOT_READY; /* a SIM powered down with the radio (low power): not "no SIM" */
++    }
++    if (ci->cardState != UIM_CARD_PRESENT) {
++        return HRIL_SIM_NOT_INSERTED; /* ABSENT, or ERROR (no ATR, removed, ...) */
++    }
++    if (!ci->haveApp) {
++        return HRIL_SIM_NOT_READY;
++    }
++    uint8_t pin = ci->upinReplacesPin1 ? ci->upinState : ci->pin1State;
++    switch (ci->appState) {
++        case UIM_APP_STATE_READY:
++            return HRIL_SIM_READY;
++        case UIM_APP_STATE_PIN_REQUIRED:
++            return HRIL_SIM_PIN;
++        case UIM_APP_STATE_PUK_REQUIRED:
++            return HRIL_SIM_PUK;
++        case UIM_APP_STATE_PIN1_BLOCKED:
++            /* PUK needed, unless the PUK is used up too (permanently blocked: no state for it in HRil) */
++            return pin == UIM_PIN_PERM_BLOCKED ? HRIL_SIM_NOT_READY : HRIL_SIM_PUK;
++        case UIM_APP_STATE_CHECK_PERSO:
++            if (ci->persoState == UIM_PERSO_CODE_REQUIRED) {
++                return HRIL_PH_NET_PIN;
++            }
++            if (ci->persoState == UIM_PERSO_PUK_REQUIRED) {
++                return HRIL_PH_NET_PUK;
++            }
++            return HRIL_SIM_NOT_READY;
++        default:
++            return HRIL_SIM_NOT_READY; /* detected, illegal, unknown */
++    }
++}
++
++static HRilSimType MapType(const CardInfo *ci)
++{
++    if (!ci->valid || ci->cardState != UIM_CARD_PRESENT || !ci->haveApp) {
++        return HRIL_SIM_TYPE_UNKNOWN;
++    }
++    if (ci->appType == UIM_APP_USIM) {
++        return HRIL_SIM_TYPE_USIM;
++    }
++    return ci->appType == UIM_APP_SIM ? HRIL_SIM_TYPE_SIM : HRIL_SIM_TYPE_UNKNOWN;
++}
++
++static int32_t CardKey(const CardInfo *ci)
++{
++    return ((int32_t)MapState(ci) + 1) * 16 + (int32_t)MapType(ci);
++}
++
++/* stores ci as the current card status; true when the reported state changed */
++static bool StoreCard(const CardInfo *ci)
++{
++    int32_t key = CardKey(ci);
++    pthread_mutex_lock(&g_simLock);
++    bool changed = key != g_lastKey;
++    g_lastKey = key;
++    g_card = *ci;
++    if (!ci->valid || ci->cardState != UIM_CARD_PRESENT) {
++        g_iccid[0] = '\0';
++    }
++    pthread_mutex_unlock(&g_simLock);
++    return changed;
++}
++
++bool SimCardReady(void)
++{
++    pthread_mutex_lock(&g_simLock);
++    bool ready = MapState(&g_card) == HRIL_SIM_READY;
++    pthread_mutex_unlock(&g_simLock);
++    return ready;
++}
++
++static int GetCardStatus(CardInfo *ci)
++{
++    QmiResp resp;
++    int rc = QmiRequest(QMI_SVC_UIM, UIM_GET_CARD_STATUS, NULL, &resp, QMI_TIMEOUT_MS);
++    if (rc == 0) {
++        ParseCardStatus(resp.body, resp.len, ci);
++        if (!ci->valid) {
++            rc = QMI_ERR_MALFORMED;
++        }
++    }
++    QmiRespFree(&resp);
++    return rc;
++}
++
++static int HexVal(char c)
++{
++    if (c >= '0' && c <= '9') {
++        return c - '0';
++    }
++    if (c >= 'a' && c <= 'f') {
++        return c - 'a' + 10;
++    }
++    if (c >= 'A' && c <= 'F') {
++        return c - 'A' + 10;
++    }
++    return -1;
++}
++
++static void PutSession(QmiMsg *m, uint8_t sessionType)
++{
++    uint8_t s[2] = { sessionType, 0 }; /* no AID: the provisioning session's application, or the card */
++    QmiMsgTlv(m, 0x01, s, sizeof(s));
++}
++
++/* the UIM "File" TLV: file id and the path ("3F007FFF") as little-endian 16-bit file ids */
++static bool PutFile(QmiMsg *m, uint16_t fileId, const char *path)
++{
++    uint8_t f[3 + MAX_PATH_LEVELS * 2];
++    size_t n = path != NULL ? strlen(path) : 0;
++    if (n % 4 != 0 || n / 4 > MAX_PATH_LEVELS) {
++        return false;
++    }
++    f[0] = (uint8_t)(fileId & 0xff);
++    f[1] = (uint8_t)(fileId >> 8);
++    f[2] = (uint8_t)(n / 2);
++    for (size_t i = 0; i < n / 4; i++) {
++        int d[4];
++        for (int k = 0; k < 4; k++) {
++            d[k] = HexVal(path[i * 4 + k]);
++            if (d[k] < 0) {
++                return false;
++            }
++        }
++        f[3 + i * 2] = (uint8_t)((d[2] << 4) | d[3]);     /* low byte */
++        f[3 + i * 2 + 1] = (uint8_t)((d[0] << 4) | d[1]); /* high byte */
++    }
++    QmiMsgTlv(m, 0x02, f, (uint16_t)(3 + n / 2));
++    return true;
++}
++
++/* the card session of the slot that holds the selected card (slot 1 or 2) */
++static uint8_t CardSession(void)
++{
++    pthread_mutex_lock(&g_simLock);
++    uint8_t idx = g_card.cardIndex;
++    pthread_mutex_unlock(&g_simLock);
++    return idx == 1 ? UIM_SESSION_CARD_SLOT_2 : UIM_SESSION_CARD_SLOT_1;
++}
++
++/* files directly under the MF (EF_ICCID, EF_DIR, ...) are read on the card session; the rest on the GW app's */
++static uint8_t SessionFor(const char *path)
++{
++    if (path == NULL || path[0] == '\0' || strcasecmp(path, "3F00") == 0) {
++        return CardSession();
++    }
++    return UIM_SESSION_PRIMARY_GW;
++}
++
++static const char *PathOrMf(const char *path)
++{
++    return (path == NULL || path[0] == '\0') ? "3F00" : path;
++}
++
++/* reads a transparent EF (length 0: the whole file) into out; returns the QMI result */
++static int ReadTransparent(uint8_t session, uint16_t fileId, const char *path, uint16_t offset, uint16_t length,
++    QmiResp *resp)
++{
++    QmiMsg m;
++    QmiMsgInit(&m);
++    PutSession(&m, session);
++    if (!PutFile(&m, fileId, PathOrMf(path))) {
++        return QMI_ERR_SEND;
++    }
++    uint8_t ri[4] = { (uint8_t)(offset & 0xff), (uint8_t)(offset >> 8), (uint8_t)(length & 0xff),
++        (uint8_t)(length >> 8) };
++    QmiMsgTlv(&m, 0x03, ri, sizeof(ri));
++    return QmiRequest(QMI_SVC_UIM, UIM_READ_TRANSPARENT, &m, resp, QMI_TIMEOUT_MS);
++}
++
++static const uint8_t *ReadData(const QmiResp *resp, uint8_t tlv, uint16_t *dataLen)
++{
++    uint16_t l = 0;
++    const uint8_t *v = QmiTlv(resp->body, resp->len, tlv, &l);
++    if (v == NULL || l < 2) {
++        return NULL;
++    }
++    uint16_t n = RdU16(v);
++    if (2u + n > l) {
++        return NULL;
++    }
++    *dataLen = n;
++    return v + 2;
++}
++
++/* EF_ICCID (under the MF, no PIN needed): BCD, low nibble first, 0xF padding */
++static void ReadIccid(char iccid[ICCID_MAX])
++{
++    QmiResp resp;
++    int rc = ReadTransparent(CardSession(), EF_ICCID, "3F00", 0, 0, &resp);
++    uint16_t n = 0;
++    const uint8_t *d = rc == 0 ? ReadData(&resp, 0x11, &n) : NULL;
++    size_t k = 0;
++    memset(iccid, 0, ICCID_MAX);
++    for (uint16_t i = 0; d != NULL && i < n && k + 2 < ICCID_MAX; i++) {
++        uint8_t lo = d[i] & 0x0f;
++        uint8_t hi = d[i] >> 4;
++        if (lo == 0x0f) {
++            break;
++        }
++        iccid[k++] = "0123456789ABCDEF"[lo];
++        if (hi == 0x0f) {
++            break;
++        }
++        iccid[k++] = "0123456789ABCDEF"[hi];
++    }
++    QmiRespFree(&resp);
++    if (k == 0) {
++        LOGW("EF_ICCID read: %{public}d", rc);
++    }
++}
++
++static void ReqGetSimStatus(const ReqDataInfo *req)
++{
++    HRilCardState cs;
++    char iccid[ICCID_MAX] = { 0 };
++    memset(&cs, 0, sizeof(cs));
++    cs.index = 0;
++    cs.simType = HRIL_SIM_TYPE_UNKNOWN;
++    cs.simState = HRIL_SIM_NOT_READY;
++    cs.iccid = NULL;
++    CardInfo ci;
++    int rc = GetCardStatus(&ci);
++    if (rc != 0) {
++        /* UIM not on QRTR yet (or failing): not ready, and a SIM_STATUS_CHANGED follows when UIM comes up. If UIM
++         * never appeared within the startup grace period (modem broken), say "no SIM" rather than wait forever. */
++        if (rc == QMI_ERR_DOWN && QmiStartupGraceOver()) {
++            cs.simState = HRIL_SIM_NOT_INSERTED;
++        }
++        LOGW("card status: %{public}d (SIM state %{public}d)", rc, cs.simState);
++        RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, &cs, sizeof(cs));
++        return;
++    }
++    (void)StoreCard(&ci);
++    cs.simType = MapType(&ci);
++    cs.simState = MapState(&ci);
++    if (ci.cardState == UIM_CARD_PRESENT) {
++        pthread_mutex_lock(&g_simLock);
++        memcpy(iccid, g_iccid, sizeof(iccid));
++        pthread_mutex_unlock(&g_simLock);
++        if (iccid[0] == '\0') {
++            ReadIccid(iccid);
++            pthread_mutex_lock(&g_simLock);
++            if (g_card.valid && g_card.cardState == UIM_CARD_PRESENT) {
++                memcpy(g_iccid, iccid, sizeof(g_iccid));
++            }
++            pthread_mutex_unlock(&g_simLock);
++        }
++        cs.iccid = iccid[0] != '\0' ? iccid : NULL;
++    } else if (ci.cardState == UIM_CARD_ERROR) {
++        LOGI("card error %{public}u: reported as not inserted", ci.cardError);
++    }
++    LOGI("card status: state %{public}d type %{public}d", cs.simState, cs.simType);
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, &cs, sizeof(cs));
++}
++
++static void ToHex(const uint8_t *d, size_t n, char *out)
++{
++    static const char hex[] = "0123456789ABCDEF";
++    for (size_t i = 0; i < n; i++) {
++        out[i * 2] = hex[d[i] >> 4];
++        out[i * 2 + 1] = hex[d[i] & 0x0f];
++    }
++    out[n * 2] = '\0';
++}
++
++/* the 2G-style (TS 51.011) GET RESPONSE that core_service's IccFileController parses, from UIM file attributes */
++static size_t LegacyFileResponse(const QmiResp *resp, uint8_t out[15])
++{
++    uint16_t l = 0;
++    const uint8_t *a = QmiTlv(resp->body, resp->len, 0x11, &l);
++    if (a == NULL || l < 9) {
++        return 0;
++    }
++    uint16_t fileSize = RdU16(a);
++    uint16_t fileId = RdU16(a + 2);
++    uint8_t type = a[4];
++    uint16_t recSize = RdU16(a + 5);
++    uint16_t recCount = RdU16(a + 7);
++    if ((type == 1 || type == 2) && fileSize == 0) {
++        fileSize = (uint16_t)(recSize * recCount);
++    }
++    memset(out, 0, 15);
++    out[2] = (uint8_t)(fileSize >> 8);
++    out[3] = (uint8_t)(fileSize & 0xff);
++    out[4] = (uint8_t)(fileId >> 8);
++    out[5] = (uint8_t)(fileId & 0xff);
++    out[6] = type <= 2 ? 0x04 : (type == 3 ? 0x02 : 0x01); /* EF, DF, MF */
++    out[11] = 0x01;                                          /* not invalidated */
++    out[12] = 0x02;
++    out[13] = type == 2 ? 0x01 : (type == 1 ? 0x03 : 0x00);  /* linear fixed, cyclic, transparent */
++    out[14] = type == 0 ? 0 : (uint8_t)(recSize & 0xff);
++    return 15;
++}
++
++static void ReqGetSimIO(const ReqDataInfo *req, const HRilSimIO *io, size_t len)
++{
++    if (io == NULL || len < sizeof(HRilSimIO)) {
++        RilRespond(RIL_MOD_SIM, req, HRIL_ERR_INVALID_PARAMETER, NULL, 0);
++        return;
++    }
++    const char *path = PathOrMf(io->pathid);
++    uint8_t session = SessionFor(io->pathid);
++    uint16_t fileId = (uint16_t)io->fileid;
++    QmiMsg m;
++    QmiMsgInit(&m);
++    PutSession(&m, session);
++    if (!PutFile(&m, fileId, path)) {
++        LOGE("SIM IO: bad path %{public}s", path);
++        RilRespond(RIL_MOD_SIM, req, HRIL_ERR_INVALID_PARAMETER, NULL, 0);
++        return;
++    }
++    uint16_t msgId;
++    uint8_t dataTlv = 0x11;
++    switch (io->command) {
++        case SIM_CMD_READ_BINARY: {
++            /* p3 is the length core_service wants (it can exceed 255: it is the file size from GET RESPONSE) */
++            uint16_t offset = (uint16_t)(((io->p1 & 0x7f) << 8) | (io->p2 & 0xff));
++            uint16_t length = (uint16_t)(io->p3 > 0 && io->p3 <= 0xffff ? io->p3 : 0);
++            uint8_t ri[4] = { (uint8_t)(offset & 0xff), (uint8_t)(offset >> 8), (uint8_t)(length & 0xff),
++                (uint8_t)(length >> 8) };
++            QmiMsgTlv(&m, 0x03, ri, sizeof(ri));
++            msgId = UIM_READ_TRANSPARENT;
++            break;
++        }
++        case SIM_CMD_READ_RECORD: {
++            uint16_t length = (uint16_t)(io->p3 > 0 && io->p3 <= 0xffff ? io->p3 : 0);
++            uint8_t rr[4] = { (uint8_t)(io->p1 & 0xff), 0, (uint8_t)(length & 0xff), (uint8_t)(length >> 8) };
++            QmiMsgTlv(&m, 0x03, rr, sizeof(rr));
++            msgId = UIM_READ_RECORD;
++            break;
++        }
++        case SIM_CMD_GET_RESPONSE:
++            msgId = UIM_GET_FILE_ATTRIBUTES;
++            dataTlv = 0;
++            break;
++        default:
++            LOGW("SIM IO command %{public}d not supported", io->command);
++            RilRespond(RIL_MOD_SIM, req, HRIL_ERR_VENDOR_NOT_IMPLEMENT, NULL, 0);
++            return;
++    }
++    QmiResp resp;
++    int rc = QmiRequest(QMI_SVC_UIM, msgId, &m, &resp, QMI_TIMEOUT_MS);
++    uint16_t cl = 0;
++    const uint8_t *cr = QmiTlv(resp.body, resp.len, 0x10, &cl);
++    bool haveCr = cr != NULL && cl >= 2;
++    /* a card status word is a valid answer only if it is not "success": a failed QMI request with SW 9000, or no
++     * SW at all, is a request error (core_service must not parse empty data as the file) */
++    if (rc != 0 && (!haveCr || (cr[0] == 0x90 && cr[1] == 0x00))) {
++        LOGW("SIM IO %{public}d file %{public}04x: %{public}d", io->command, fileId, rc);
++        QmiRespFree(&resp);
++        RilRespond(RIL_MOD_SIM, req, RilErr(rc), NULL, 0);
++        return;
++    }
++    HRilSimIOResponse r;
++    memset(&r, 0, sizeof(r));
++    r.sw1 = haveCr ? cr[0] : 0x90;
++    r.sw2 = haveCr ? cr[1] : 0x00;
++    char *hex = NULL;
++    if (rc == 0) {
++        uint8_t legacy[15];
++        uint16_t n = 0;
++        const uint8_t *d = NULL;
++        if (dataTlv == 0) {
++            n = (uint16_t)LegacyFileResponse(&resp, legacy);
++            d = n > 0 ? legacy : NULL;
++        } else {
++            d = ReadData(&resp, dataTlv, &n);
++        }
++        if (d != NULL) {
++            hex = malloc((size_t)n * 2 + 1);
++            if (hex != NULL) {
++                ToHex(d, n, hex);
++            }
++        }
++        if (hex == NULL && r.sw1 == 0x90) {
++            LOGW("SIM IO %{public}d file %{public}04x: success without data", io->command, fileId);
++            QmiRespFree(&resp);
++            RilRespond(RIL_MOD_SIM, req, HRIL_ERR_INVALID_RESPONSE, NULL, 0);
++            return;
++        }
++    }
++    QmiRespFree(&resp);
++    r.response = hex != NULL ? hex : "";
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, &r, sizeof(r));
++    free(hex);
++}
++
++static void ReqGetSimImsi(const ReqDataInfo *req)
++{
++    pthread_mutex_lock(&g_simLock);
++    bool ready = MapState(&g_card) == HRIL_SIM_READY;
++    uint8_t appType = g_card.appType;
++    pthread_mutex_unlock(&g_simLock);
++    if (!ready) {
++        RilRespond(RIL_MOD_SIM, req, HRIL_ERR_NO_SIMCARD_INSERTED, NULL, 0);
++        return;
++    }
++    QmiResp resp;
++    int rc = ReadTransparent(UIM_SESSION_PRIMARY_GW, EF_IMSI, appType == UIM_APP_SIM ? "3F007F20" : "3F007FFF", 0,
++        0, &resp);
++    char imsi[IMSI_MAX] = { 0 };
++    size_t k = 0;
++    uint16_t n = 0;
++    const uint8_t *d = rc == 0 ? ReadData(&resp, 0x11, &n) : NULL;
++    /* EF_IMSI: length byte, then BCD digits low nibble first; the first nibble is the parity/type */
++    if (d != NULL && n >= 2) {
++        size_t bytes = d[0] < n - 1 ? d[0] : n - 1u;
++        for (size_t i = 1; i <= bytes && k + 1 < sizeof(imsi); i++) {
++            uint8_t lo = d[i] & 0x0f;
++            uint8_t hi = d[i] >> 4;
++            if (i > 1) {
++                if (lo > 9) {
++                    break;
++                }
++                imsi[k++] = (char)('0' + lo);
++            }
++            if (hi > 9 || k + 1 >= sizeof(imsi)) {
++                break;
++            }
++            imsi[k++] = (char)('0' + hi);
++        }
++    }
++    QmiRespFree(&resp);
++    if (k < 6) {
++        LOGW("EF_IMSI read: %{public}d", rc);
++        RilRespond(RIL_MOD_SIM, req, rc != 0 ? RilErr(rc) : HRIL_ERR_INVALID_RESPONSE, NULL, 0);
++        return;
++    }
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, imsi, k);
++}
++
++static void ReqGetSimLockStatus(const ReqDataInfo *req, const HRilSimClock *data, size_t len)
++{
++    if (data == NULL || len < sizeof(HRilSimClock) || data->fac == NULL) {
++        RilRespond(RIL_MOD_SIM, req, HRIL_ERR_INVALID_PARAMETER, NULL, 0);
++        return;
++    }
++    int32_t status = 0;
++    if (strcmp(data->fac, "SC") == 0) {
++        CardInfo ci;
++        int rc = GetCardStatus(&ci);
++        if (rc != 0 || ci.cardState != UIM_CARD_PRESENT || !ci.haveApp) {
++            RilRespond(RIL_MOD_SIM, req, rc != 0 ? RilErr(rc) : HRIL_ERR_NO_SIMCARD_INSERTED, NULL, 0);
++            return;
++        }
++        uint8_t pin = ci.upinReplacesPin1 ? ci.upinState : ci.pin1State;
++        status = (pin == UIM_PIN_ENABLED_NOT_VERIFIED || pin == UIM_PIN_ENABLED_VERIFIED || pin == UIM_PIN_BLOCKED ||
++            pin == UIM_PIN_PERM_BLOCKED) ? 1 : 0;
++    } else if (strcmp(data->fac, "FD") != 0) {
++        RilRespond(RIL_MOD_SIM, req, HRIL_ERR_VENDOR_NOT_IMPLEMENT, NULL, 0);
++        return;
++    }
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, &status, sizeof(status));
++}
++
++static void ReqSetActiveSim(const ReqDataInfo *req, int32_t index, int32_t enable)
++{
++    (void)index;
++    (void)enable;
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, NULL, 0); /* one slot, always active */
++}
++
++static void ReqSimStkIsReady(const ReqDataInfo *req)
++{
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, NULL, 0);
++}
++
++static void ReqGetRadioProtocol(const ReqDataInfo *req)
++{
++    HRilRadioProtocol rp;
++    memset(&rp, 0, sizeof(rp));
++    rp.sessionId = 0;
++    rp.phase = HRIL_RADIO_PROTOCOL_PHASE_INITIAL;
++    rp.technology = HRIL_RADIO_PROTOCOL_TECH_GSM | HRIL_RADIO_PROTOCOL_TECH_WCDMA | HRIL_RADIO_PROTOCOL_TECH_HSPA |
++        HRIL_RADIO_PROTOCOL_TECH_HSPAP | HRIL_RADIO_PROTOCOL_TECH_LTE | HRIL_RADIO_PROTOCOL_TECH_LTE_CA;
++    rp.modemId = 0;
++    rp.status = HRIL_RADIO_PROTOCOL_STATUS_NONE;
++    RilRespond(RIL_MOD_SIM, req, HRIL_ERR_SUCCESS, &rp, sizeof(rp));
++}
++
++void SimServiceChanged(bool up)
++{
++    if (up) {
++        QmiMsg m;
++        QmiMsgInit(&m);
++        uint32_t mask = UIM_EVENT_CARD_STATUS;
++        uint8_t mb[4] = { (uint8_t)mask, (uint8_t)(mask >> 8), (uint8_t)(mask >> 16), (uint8_t)(mask >> 24) };
++        QmiMsgTlv(&m, 0x01, mb, sizeof(mb));
++        int rc = QmiRequest(QMI_SVC_UIM, UIM_REGISTER_EVENTS, &m, NULL, QMI_TIMEOUT_MS);
++        if (rc != 0) {
++            LOGW("UIM card status events: %{public}d", rc);
++        }
++        CardInfo ci;
++        if (GetCardStatus(&ci) == 0) {
++            (void)StoreCard(&ci);
++            LOGI("UIM up: card state %{public}u, SIM state %{public}d", ci.cardState, MapState(&ci));
++        }
++    } else {
++        CardInfo none;
++        memset(&none, 0, sizeof(none));
++        (void)StoreCard(&none);
++    }
++    RilNotify(RIL_MOD_SIM, HNOTI_SIM_STATUS_CHANGED, NULL, 0);
++}
++
++void SimIndication(uint16_t msgId, const uint8_t *body, size_t len)
++{
++    if (msgId != UIM_CARD_STATUS_IND) {
++        return;
++    }
++    CardInfo ci;
++    ParseCardStatus(body, len, &ci);
++    if (!ci.valid) {
++        return;
++    }
++    if (StoreCard(&ci)) {
++        LOGI("card status changed: card %{public}u, SIM state %{public}d", ci.cardState, MapState(&ci));
++        RilNotify(RIL_MOD_SIM, HNOTI_SIM_STATUS_CHANGED, NULL, 0);
++    }
++}
++
++const HRilSimReq g_rilSimOps = {
++    .GetSimStatus = ReqGetSimStatus,
++    .GetSimIO = ReqGetSimIO,
++    .GetSimImsi = ReqGetSimImsi,
++    .GetSimLockStatus = ReqGetSimLockStatus,
++    .SetActiveSim = ReqSetActiveSim,
++    .SimStkIsReady = ReqSimStkIsReady,
++    .GetRadioProtocol = ReqGetRadioProtocol,
++};
+diff --git a/sdm845/hardware/ril/ril_vendor_qmi.c b/sdm845/hardware/ril/ril_vendor_qmi.c
+new file mode 100644
+index 0000000..25479ca
+--- /dev/null
++++ b/sdm845/hardware/ril/ril_vendor_qmi.c
+@@ -0,0 +1,142 @@
++/*
++ * libril_vendor_qmi.z.so: entry point (RilInitOps) and the report helpers. ril_adapter (hril_hdf.c) dlopens the
++ * library named by const.sys.radio.vendorlib.path and calls RilInitOps once; it must return at once, so QMI comes up
++ * in the background (qmi_transport.c) and the library tells ril_adapter when the radio and SIM states are known.
++ *
++ * Call, SMS and data ops are NULL: ril_adapter's RequestVendor answers those requests RIL_ERR_VENDOR_NOT_IMPLEMENT
++ * itself (hril_base.h), which is the clean "not supported" for phase P1.
++ */
++#include <string.h>
++
++#include "ril_qmi.h"
++
++static const struct HRilReport *g_report;
++
++static const HRilOps g_ops = {
++    .version = HRIL_VERSION,
++    .callOps = NULL,
++    .simOps = &g_rilSimOps,
++    .smsOps = NULL,
++    .dataOps = NULL,
++    .networkOps = &g_rilNetworkOps,
++    .modemOps = &g_rilModemOps,
++};
++
++typedef void (*ReportFn)(int32_t slotId, struct ReportInfo reportInfo, const uint8_t *data, size_t dataLen);
++
++static ReportFn ModuleFn(int module)
++{
++    if (g_report == NULL) {
++        return NULL;
++    }
++    switch (module) {
++        case RIL_MOD_MODEM:
++            return g_report->OnModemReport;
++        case RIL_MOD_SIM:
++            return g_report->OnSimReport;
++        case RIL_MOD_NETWORK:
++            return g_report->OnNetworkReport;
++        default:
++            return NULL;
++    }
++}
++
++void RilRespond(int module, const ReqDataInfo *req, int32_t err, const void *data, size_t len)
++{
++    ReportFn fn = ModuleFn(module);
++    if (fn == NULL || req == NULL) {
++        return;
++    }
++    struct ReportInfo ri;
++    memset(&ri, 0, sizeof(ri));
++    ri.requestInfo = (ReqDataInfo *)req; /* ril_adapter frees it while handling the report */
++    ri.type = HRIL_RESPONSE;
++    ri.error = (HRilErrNumber)err;
++    ri.ack = HRIL_UNNEED_ACK;
++    int32_t slot = (int32_t)req->slotId;
++    fn(slot, ri, (const uint8_t *)data, len);
++}
++
++void RilNotify(int module, int32_t notifyId, const void *data, size_t len)
++{
++    ReportFn fn = ModuleFn(module);
++    if (fn == NULL) {
++        return;
++    }
++    struct ReportInfo ri;
++    memset(&ri, 0, sizeof(ri));
++    ri.requestInfo = NULL;
++    ri.notifyId = notifyId;
++    ri.type = HRIL_NOTIFICATION;
++    ri.error = HRIL_ERR_SUCCESS;
++    ri.ack = HRIL_UNNEED_ACK;
++    fn(HRIL_SIM_SLOT_0, ri, (const uint8_t *)data, len);
++}
++
++int32_t RilErr(int qmiRet)
++{
++    if (qmiRet == 0) {
++        return HRIL_ERR_SUCCESS;
++    }
++    switch (qmiRet) {
++        case QMI_ERR_DOWN:
++            return HRIL_ERR_MODEM_DEVICE_CLOSE;
++        case QMI_ERR_SEND:
++        case QMI_ERR_TIMEOUT:
++            return HRIL_ERR_CMD_SEND_FAILURE;
++        case QMI_ERR_NOMEM:
++            return HRIL_ERR_MEMORY_FULL;
++        case QMI_ERR_MALFORMED:
++            return HRIL_ERR_INVALID_RESPONSE;
++        default:
++            return HRIL_ERR_GENERIC_FAILURE;
++    }
++}
++
++static void OnIndication(int svc, uint16_t msgId, const uint8_t *body, size_t len)
++{
++    switch (svc) {
++        case QMI_SVC_DMS:
++            ModemIndication(msgId, body, len);
++            break;
++        case QMI_SVC_NAS:
++            NetworkIndication(msgId, body, len);
++            break;
++        case QMI_SVC_UIM:
++            SimIndication(msgId, body, len);
++            break;
++        default:
++            break;
++    }
++}
++
++static void OnService(int svc, bool up)
++{
++    switch (svc) {
++        case QMI_SVC_DMS:
++            ModemServiceChanged(up);
++            break;
++        case QMI_SVC_NAS:
++            NetworkServiceChanged(up);
++            break;
++        case QMI_SVC_UIM:
++            SimServiceChanged(up);
++            break;
++        default:
++            break;
++    }
++}
++
++__attribute__((visibility("default"))) const HRilOps *RilInitOps(const struct HRilReport *reportOps)
++{
++    if (reportOps == NULL) {
++        LOGE("RilInitOps: no report ops");
++        return NULL;
++    }
++    g_report = reportOps;
++    LOGI("QMI RIL (P1: SIM status, registration) starting");
++    if (QmiStart(OnIndication, OnService) != 0) {
++        LOGE("QMI transport did not start; requests will report the modem closed");
++    }
++    return &g_ops;
++}

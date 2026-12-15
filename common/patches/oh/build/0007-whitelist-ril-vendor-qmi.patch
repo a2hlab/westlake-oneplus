@@ -1,0 +1,24 @@
+Allow the OnePlus 6 RIL vendor library (device/soc/qualcomm 0007) to use hilog through external_deps, as the
+Bluetooth and GNSS vendor libraries are (0002, 0003): its part (qualcomm_products) has no bundle.json listing its
+deps.
+
+diff --git a/compile_standard_whitelist.json b/compile_standard_whitelist.json
+index 2a9fc87..575eadb 100644
+--- a/compile_standard_whitelist.json
++++ b/compile_standard_whitelist.json
+@@ -41,6 +41,7 @@
+         "//device/soc/qualcomm/sdm845/hardware/display:libdisplay_composer_vdi_impl",
+         "//device/soc/qualcomm/sdm845/hardware/bluetooth:libbt_vendor",
+         "//device/soc/qualcomm/sdm845/hardware/location:vendorGnssAdapter",
++        "//device/soc/qualcomm/sdm845/hardware/ril:ril_vendor_qmi",
+         "//device/soc/qualcomm/sdm845/systemability/pd-mapper:pd-mapper",
+         "//device/soc/qualcomm/sdm845/systemability/qbootctl/frameworks:qboot_ctl",
+         "//device/soc/qualcomm/sdm845/systemability/qbootctl/services:libqbootctl",
+@@ -472,6 +473,7 @@
+         "//device/soc/qualcomm/sdm845/hardware/display:libdisplay_composer_vdi_impl",
+         "//device/soc/qualcomm/sdm845/hardware/bluetooth:libbt_vendor",
+         "//device/soc/qualcomm/sdm845/hardware/location:vendorGnssAdapter",
++        "//device/soc/qualcomm/sdm845/hardware/ril:ril_vendor_qmi",
+         "//device/soc/qualcomm/sdm845/hardware/display:libhigbm_vendor",
+         "//device/soc/qualcomm/sdm845/systemability/qpower/services:libqpower",
+         "//device/soc/qualcomm/sdm845/systemability/pd-mapper:pd-mapper",
