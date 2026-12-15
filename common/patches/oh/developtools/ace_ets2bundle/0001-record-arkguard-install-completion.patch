@@ -1,0 +1,42 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -411,6 +411,7 @@
+     "typescript:build_typescript_etc",
+   ]
+   script = "install_arkguard_tsc_declgen.py"
++  outputs = [ "${target_out_dir}/${target_name}.installed.stamp" ]
+   args = [
+     rebase_path("${typescript_dir}/ohos-typescript-4.9.5-r4.tgz"),
+     rebase_path(
+@@ -419,6 +420,6 @@
+     current_os,
+     rebase_path(
+         "${root_out_dir}/obj/arkcompiler/runtime_core/static_core/plugins/ets/tools/declgen_ts2sts/panda-declgen-1.0.0.tgz"),
+-  ]
+-  outputs = [ "${target_out_dir}/${target_name}.stamp" ]
+-}
++    rebase_path(outputs[0], root_build_dir),
++  ]
++}
+diff --git a/install_arkguard_tsc_declgen.py b/install_arkguard_tsc_declgen.py
+--- a/install_arkguard_tsc_declgen.py
++++ b/install_arkguard_tsc_declgen.py
+@@ -15,6 +15,7 @@
+ 
+ import json
+ import os
++from pathlib import Path
+ import sys
+ import subprocess
+ import shutil
+@@ -59,6 +60,8 @@
+     extract(tsc_path, node_modules_path, 'typescript', current_os)
+     extract(arkguard_path, node_modules_path, 'arkguard', current_os)
+     extract(declgen_path, node_modules_path, 'declgen', current_os)
++    if len(args) > 5:
++        Path(args[5]).touch()
+ 
+ if __name__ == "__main__":
+     run(sys.argv[1:])
+\ No newline at end of file
