@@ -1,0 +1,16 @@
+Name the RIL vendor library for OH's ril_adapter (hril_hdf.c reads only const.sys.radio.vendorlib.path; without it
+no vendor library is loaded and telephony never reaches the modem). The library is device/soc/qualcomm 0007,
+installed to /vendor/lib64 (ril_adapter accepts a realpath under /vendor/lib64/). const.telephony.slotCount stays 1
+(core_service's telephony.para).
+
+diff --git a/fajita/etc/para/hardware_fajita.para b/fajita/etc/para/hardware_fajita.para
+index 4338654..bb2c6f2 100644
+--- a/fajita/etc/para/hardware_fajita.para
++++ b/fajita/etc/para/hardware_fajita.para
+@@ -12,3 +12,6 @@
+ # limitations under the License.
+ 
+ const.product.hardwareversion=default
++
++# OH ril_adapter loads this RIL vendor library (QMI over QRTR, device/soc/qualcomm sdm845/hardware/ril)
++const.sys.radio.vendorlib.path=/vendor/lib64/libril_vendor_qmi.z.so
