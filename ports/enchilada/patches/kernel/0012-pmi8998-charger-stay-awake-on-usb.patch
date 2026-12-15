@@ -1,0 +1,162 @@
+pmi8998 charger: hold a wakeup source while USB power is present, and let a cable plug wake the phone.
+
+System suspend, s2idle included, powers the dwc3 gadget down (dwc3_suspend_common: dwc3_gadget_suspend drops the
+D+ pull-up, dwc3_core_exit powers the PHY off), which the PC sees as an unplug: a suspended OnePlus 6 drops hdc and
+cannot be reached again until it wakes. The board holds the wake lock no_suspend from boot for that reason, which
+also keeps an unplugged phone from ever suspending.
+
+- smb2_status_change_work: pm_stay_awake on every run while the charger reports USB online (any charger type),
+  pm_relax once it is offline. Every run, because a plug edge's pm_wakeup_event arms the source's timer, which
+  would otherwise release the hold 3 s after a cable wiggle; pm_stay_awake is not counted and cancels that timer.
+  A failed power-path read leaves the source as it is and looks again 1 s later. OH's suspend loop (power_host)
+  reads /sys/power/wakeup_count, which waits while a wakeup source is active, exactly as with no_suspend
+- smb2_handle_usb_plugin: pm_wakeup_event(3 s), so no suspend slips in between the plug edge and the status work
+  (scheduled 1.5 s later)
+- probe: device_init_wakeup before the irqs. The driver set the usb-plugin interrupt as its wake irq but never made
+  the device a wakeup device, so the wake irq had no wakeup source (device_wakeup_attach_irq returns silently) and
+  was never armed: a cable plugged into a suspended phone did not wake it. Error paths after the usb-plugin irq
+  disable it and cancel the status work (the work lived on in devm-freed memory before); no sysfs unbind (no
+  .remove)
+
+"Online" is the charger's USBIN power path (P_PATH_USE_USBIN and a valid input), not raw VBUS: if USBIN input were
+suspended (thermal, charge control) while the data link stays up, the hold is released. Nothing on this port does
+that today.
+
+The source exists from charger probe on, before any userspace, and does not depend on hdcd, power_host or a system
+ability staying up. The board's no_suspend stays for round 1 (this patch must first be shown harmless on a plugged
+pool phone); dropping it is a separate board patch (round 2). Pre-reviewed without context (round 0): the timer
+release and the probe error paths above were its findings.
+
+diff --git a/drivers/power/supply/qcom_pmi8998_charger.c b/drivers/power/supply/qcom_pmi8998_charger.c
+index 2adc55f..5b427d9 100644
+--- a/drivers/power/supply/qcom_pmi8998_charger.c
++++ b/drivers/power/supply/qcom_pmi8998_charger.c
+@@ -392,6 +392,7 @@ struct smb2_chip {
+ 	struct delayed_work status_change_work;
+ 	int cable_irq;
+ 	bool wakeup_enabled;
++	bool usb_awake;		/* the wakeup source is held: VBUS present */
+ 
+ 	struct iio_channel *usb_in_i_chan;
+ 	struct iio_channel *usb_in_v_chan;
+@@ -561,9 +562,38 @@ static void smb2_status_change_work(struct work_struct *work)
+ 
+ 	chip = container_of(work, struct smb2_chip, status_change_work.work);
+ 
+-	smb2_get_prop_usb_online(chip, &usb_online);
+-	if (!usb_online)
++	rc = smb2_get_prop_usb_online(chip, &usb_online);
++	if (rc < 0) {
++		/* keep the wakeup source as it is and look again */
++		schedule_delayed_work(&chip->status_change_work,
++				      msecs_to_jiffies(1000));
++		return;
++	}
++
++	/*
++	 * Stay awake while USB power is present. System suspend (s2idle included) powers the
++	 * dwc3 gadget down (dwc3_suspend_common -> dwc3_gadget_suspend + dwc3_core_exit), which
++	 * the host sees as an unplug, so a suspended phone drops adb/hdc. Any VBUS for now,
++	 * charger type not checked: a wall charger keeps the phone awake too.
++	 */
++	if (!usb_online) {
++		if (chip->usb_awake) {
++			chip->usb_awake = false;
++			pm_relax(chip->dev);
++			dev_dbg(chip->dev, "USB power gone, wakeup source released\n");
++		}
+ 		return;
++	}
++	/*
++	 * Every time, not only on the first edge: a plug edge's pm_wakeup_event arms the
++	 * source's timer, which would release the hold 3 s later; pm_stay_awake cancels it
++	 * (it is not counted, a repeat call only keeps the source active).
++	 */
++	pm_stay_awake(chip->dev);
++	if (!chip->usb_awake) {
++		chip->usb_awake = true;
++		dev_dbg(chip->dev, "USB power present, wakeup source held\n");
++	}
+ 
+ 	for (count = 0; count < 3; count++) {
+ 		dev_dbg(chip->dev, "get charger type retry %d\n", count);
+@@ -747,6 +777,9 @@ static irqreturn_t smb2_handle_usb_plugin(int irq, void *data)
+ {
+ 	struct smb2_chip *chip = data;
+ 
++	/* no suspend between the plug edge and the status work that takes or drops the source */
++	pm_wakeup_event(chip->dev, 3000);
++
+ 	power_supply_changed(chip->chg_psy);
+ 
+ 	schedule_delayed_work(&chip->status_change_work,
+@@ -1010,26 +1043,39 @@ static int smb2_probe(struct platform_device *pdev)
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc, "Couldn't set vbat max\n");
+ 
++	/*
++	 * A wakeup device, before the irqs: the usb-plugin wake irq is armed for suspend only
++	 * when the device may wake the system, and it needs a wakeup source to attach to.
++	 * Without it a cable plugged into a suspended phone did not wake it.
++	 */
++	rc = device_init_wakeup(chip->dev, true);
++	if (rc < 0)
++		return dev_err_probe(chip->dev, rc, "Couldn't init wakeup\n");
++	chip->wakeup_enabled = true;
++
+ 	rc = smb2_init_irq(chip, &irq, "bat-ov", smb2_handle_batt_overvoltage);
+ 	if (rc < 0)
+-		return rc;
++		goto err_wakeup;
+ 
+ 	rc = smb2_init_irq(chip, &chip->cable_irq, "usb-plugin",
+ 			   smb2_handle_usb_plugin);
+ 	if (rc < 0)
+-		return rc;
++		goto err_wakeup;
+ 
++	/* from here on a plug edge may have queued the status work */
+ 	rc = smb2_init_irq(chip, &irq, "usbin-icl-change",
+ 			   smb2_handle_usb_icl_change);
+ 	if (rc < 0)
+-		return rc;
++		goto err_work;
+ 	rc = smb2_init_irq(chip, &irq, "wdog-bark", smb2_handle_wdog_bark);
+ 	if (rc < 0)
+-		return rc;
++		goto err_work;
+ 
+ 	rc = dev_pm_set_wake_irq(chip->dev, chip->cable_irq);
+-	if (rc < 0)
+-		return dev_err_probe(chip->dev, rc, "Couldn't set wake irq\n");
++	if (rc < 0) {
++		dev_err(chip->dev, "Couldn't set wake irq: %d\n", rc);
++		goto err_work;
++	}
+ 
+ 	platform_set_drvdata(pdev, chip);
+ 
+@@ -1037,6 +1083,14 @@ static int smb2_probe(struct platform_device *pdev)
+ 	schedule_delayed_work(&chip->status_change_work, 0);
+ 
+ 	return 0;
++
++err_work:
++	/* the devm irq outlives this function briefly: no edge may queue the work again */
++	disable_irq(chip->cable_irq);
++	cancel_delayed_work_sync(&chip->status_change_work);
++err_wakeup:
++	device_init_wakeup(chip->dev, false);
++	return rc;
+ }
+ 
+ static const struct of_device_id smb2_match_id_table[] = {
+@@ -1051,6 +1105,8 @@ static struct platform_driver qcom_spmi_smb2 = {
+ 	.driver = {
+ 		.name = "qcom-pmi8998/pm660-charger",
+ 		.of_match_table = smb2_match_id_table,
++		/* no .remove: an unbind would leave the wake irq, the source and the work behind */
++		.suppress_bind_attrs = true,
+ 		},
+ };
+ 
