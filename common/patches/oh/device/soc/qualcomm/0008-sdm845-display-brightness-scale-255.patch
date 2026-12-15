@@ -1,0 +1,114 @@
+display HDI: scale OH 0..255 brightness to the backlight's max_brightness.
+
+DrmConnector::SetBrightness wrote (level * 1023) / 100 to /sys/class/backlight/ae94000.dsi.0/brightness, a percent
+scale, but OH's display power manager sends 0..255. Every level above 100 gave a value above max_brightness (1023),
+which the backlight core refuses with -EINVAL (drivers/video/backlight/backlight.c), and the write's result was not
+checked. So OH 255 never reached the panel, and it kept the last level <= 100 written during boot: op6-22 read
+92/1023 (level 9) on one kernel and 910/1023 (level 89) on another at OH 255
+(evidence oh7-drivers-20261215/BACKLIGHT-REGRESSION.md).
+
+- value = level * max / 255, OH 255 and above -> max; max = the backlight's max_brightness next to
+  BRIGHTNESS_BASE_PATH, read once (BRIGHTNESS_MAX_LEVEL if unreadable)
+- level 0 is OH's BRIGHTNESS_OFF and stays 0; any level >= 1 (BRIGHTNESS_MIN) gives at least 1, so the slider's
+  minimum never blanks the panel
+- a failed write is logged with errno, a short write with its byte count; both return DISPLAY_FAILURE
+- GetBrightness still returns OH's level
+
+diff --git a/sdm845/hardware/display/src/display_device/drm_connector.cpp b/sdm845/hardware/display/src/display_device/drm_connector.cpp
+index aa6d29f..6666a92 100755
+--- a/sdm845/hardware/display/src/display_device/drm_connector.cpp
++++ b/sdm845/hardware/display/src/display_device/drm_connector.cpp
+@@ -16,7 +16,13 @@
+ #include "drm_connector.h"
+ #include <xf86drm.h>
+ #include <xf86drmMode.h>
++#include <cerrno>
+ #include <cinttypes>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <fcntl.h>
++#include <unistd.h>
+ #include <securec.h>
+ #include "display_log.h"
+ #include "drm_device.h"
+@@ -110,12 +116,50 @@ int32_t DrmConnector::GetBrightness(uint32_t& level)
+     return DISPLAY_SUCCESS;
+ }
+ 
++// OH's brightness level range (DisplayPowerMgr: 0..255); the panel's own range is max_brightness.
++static constexpr uint32_t OH_BRIGHTNESS_MAX = 255;
++
++// The backlight's max_brightness next to BRIGHTNESS_BASE_PATH, read once; BRIGHTNESS_MAX_LEVEL if unreadable.
++static uint32_t BacklightMax()
++{
++    static const uint32_t maxLevel = [] {
++        std::string path(BRIGHTNESS_BASE_PATH);
++        size_t pos = path.rfind('/');
++        path = (pos == std::string::npos ? std::string() : path.substr(0, pos + 1)) + "max_brightness";
++        uint32_t value = BRIGHTNESS_MAX_LEVEL;
++        int32_t fd = open(path.c_str(), O_RDONLY);
++        if (fd >= 0) {
++            char buf[16] = {0};
++            ssize_t n = read(fd, buf, sizeof(buf) - 1);
++            close(fd);
++            if (n > 0) {
++                unsigned long parsed = strtoul(buf, nullptr, 10);
++                if (parsed > 0 && parsed <= 0xffff) {
++                    value = static_cast<uint32_t>(parsed);
++                }
++            }
++        }
++        DISPLAY_LOGI("backlight max_brightness %{public}u (%{public}s)", value, path.c_str());
++        return value;
++    }();
++    return maxLevel;
++}
++
+ int32_t DrmConnector::SetBrightness(uint32_t level)
+ {
+     DISPLAY_LOGI("set %{public}d", level);
+     int32_t brFd = 0;
+     const int32_t buffer_size = 10;
+     char buffer[buffer_size];
++    // OH sends 0..255. Scaling it as a percentage (level * max / 100) put every level above 100 past
++    // max_brightness, which the backlight core refuses (-EINVAL), so the panel kept a stale low value.
++    // Level 0 is OH's BRIGHTNESS_OFF (display_power_mgr_service.h) and stays 0; the user range starts at
++    // BRIGHTNESS_MIN 1, and a nonzero level never maps to 0 (no black panel at the slider's minimum).
++    uint32_t maxLevel = BacklightMax();
++    uint32_t value = (level >= OH_BRIGHTNESS_MAX) ? maxLevel : (level * maxLevel) / OH_BRIGHTNESS_MAX;
++    if (level != 0 && value == 0) {
++        value = 1;
++    }
+ 
+     brFd = open(BRIGHTNESS_BASE_PATH, O_RDWR);
+     if (brFd < 0) {
+@@ -130,15 +174,26 @@ int32_t DrmConnector::SetBrightness(uint32_t level)
+         return DISPLAY_FAILURE;
+     }
+ 
+-    int bytes = sprintf_s(buffer, sizeof(buffer), "%d\n", (level * BRIGHTNESS_MAX_LEVEL) / 100);
++    int bytes = sprintf_s(buffer, sizeof(buffer), "%u\n", value);
+     if (bytes < 0) {
+         DISPLAY_LOGE("change failed\n");
+         close(brFd);
+         return DISPLAY_FAILURE;
+     }
+ 
+-    write(brFd, buffer, bytes);
++    ssize_t written = write(brFd, buffer, bytes);
++    int writeErr = errno;
+     close(brFd);
++    if (written < 0) {
++        DISPLAY_LOGE("write backlight %{public}u (level %{public}u) failed: errno %{public}d (%{public}s)",
++            value, level, writeErr, strerror(writeErr));
++        return DISPLAY_FAILURE;
++    }
++    if (written != bytes) {
++        DISPLAY_LOGE("write backlight %{public}u (level %{public}u) short: %{public}zd of %{public}d bytes",
++            value, level, written, bytes);
++        return DISPLAY_FAILURE;
++    }
+ 
+     mBrightnessLevel = level;
+     return DISPLAY_SUCCESS;
