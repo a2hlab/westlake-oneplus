@@ -1,0 +1,27 @@
+900e experiment E1 (DT only, not for release): disable the wcn3990 WLAN node on the OnePlus 6.
+
+The OnePlus 6 sometimes ends a boot in Qualcomm crash-dump mode (USB 05c6:900e), at about 12.5-19.5 s of kernel time,
+while the modem and WLAN come up (evidence/oh7-drivers-20261215/900E-ROOTCAUSE.md). Two upstream-documented triggers
+sit in that window: (A) the modem's MBA carveout stays mapped by Linux after it is assigned to the Q6 (fixed upstream
+by a7ed5e57bdba, experiment E2), and (B) the ath10k wcn3990 MSA permission hand-over, which upstream b70b3a36ec33
+reports as "fairly reliably" triggering a security violation that "always results in the entire system freezing".
+This patch is the single change of arm E1: with &wifi disabled, ath10k_snoc never probes and the MSA hand-over never
+runs, while the modem (MSS) still boots. 900e going to 0 over >= 15 boots points at B; an unchanged rate points away
+from it. Wi-Fi is unavailable on this kernel; it is for the experiment only (RAM boot first).
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+index 266fe3f68..15bf13931 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-enchilada.dts
+@@ -83,3 +83,11 @@
+ 	qcom,micbias3-microvolt = <1800000>;
+ 	qcom,micbias4-microvolt = <1800000>;
+ };
++
++/*
++ * 900e experiment E1 (not for release): WLAN off, so the wcn3990 MSA hand-over (ath10k_snoc, candidate B in
++ * 900E-ROOTCAUSE.md) never runs while the modem still boots (candidate A unchanged).
++ */
++&wifi {
++	status = "disabled";
++};
