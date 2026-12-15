@@ -136,12 +136,16 @@ Known limitations:
 - Avoid Android system updates while you use OH: A/B updates (e.g. LineageOS) install to the inactive slot B,
   which replaces OH and leaves Android on slot B, where `10-install.sh` will not install.
 - The device reports itself as "Oneplus 6T" / model "Fajita" (strings of the port it is based on).
-- The kernel never suspends. Its suspend (s2idle) disconnects USB, and with it hdc, and it loops (seen on 6.1, same
-  kernel): the modem (`1e40000.ipa`) wakes the kernel every few seconds and OH suspends it again, so after the power
-  key the screen did not stay on. The board's `init.fajita.cfg` holds the kernel wake lock `no_suspend` from boot,
-  which OH's suspend loop (power_host) waits on; the power key still turns the display off and on. OH's suspend on
-  screen timeout is turned off as well (vendor patch). Images built before this change lack the wake lock: on them,
-  take it after each boot with `hdc shell "echo no_suspend > /sys/power/wake_lock"`.
+- Suspend. The kernel's suspend (s2idle) disconnects USB, and with it hdc, and it loops (seen on 6.1, same kernel):
+  the modem (`1e40000.ipa`) wakes the kernel every few seconds and OH suspends it again. `init.fajita.cfg` takes the
+  kernel wake lock `no_suspend` at boot, which OH's suspend loop (power_host) waits on. With board patch 0011
+  (oh-7.0.0.39-drivers line, only after its device proof) the one-shot `suspend_gate` releases it at boot completed,
+  but only on a plugged boot with the pmi8998 charger's wakeup source (kernel 0012 + 0014, boot image r1e or later)
+  held: the phone then stays awake on the charger's source while plugged and may suspend once unplugged. An unplugged
+  boot, an older kernel, or a Westlake/unified-r1 phone (unless `persist.oh.drv.suspend_gate.allow_westlake` is `true`, set from a root shell + reboot)
+  keeps the lock (fail-safe). The decision is in dmesg (`suspend-gate:`). On any image,
+  `hdc shell "echo no_suspend > /sys/power/wake_lock"` takes the lock by hand. OH's suspend on screen timeout stays
+  off (vendor patch).
 
 ## What you need
 
@@ -251,8 +255,8 @@ scripts/14-data-partition.sh --erase-android-data   # userdata -> Android (ANDRO
 
 | Patch | Why |
 |---|---|
-| [`device/board/oneplus`](../../common/patches/oh/device/board/oneplus) | 5.10.194 modules; `/data` on tmpfs with the token setup redone after the mount (otherwise every native service has access token 0, samgr rejects them all and init panics the kernel); USB controller `a600000.dwc3` (the 6.6 name `a600000.usb` leaves hdc without USB); optional log dumper; the kernel wake lock `no_suspend`; `icc_osm_l3` so the CPU frequency driver probes; with SceneBoard, `audio_server` stopped at boot while there was no sound card (started again by `0006`); `/data` on the `ohdata` partition when the phone has one (`0003`, see [Persistent OH](#persistent-oh-optional)); the OnePlus 6's speaker amplifier driver (`0004`); audio through OH's ALSA adapter with OnePlus 6 hooks (`0005`, `0006`) |
-| [`vendor/oneplus`](../../common/patches/oh/vendor/oneplus) | parts OH 6.1 needs in the fajita product config; drop two features 6.1 rejects; Wi-Fi as on rk3568 (nl80211 driver client, default chip HAL, chip driver service); no auto-suspend on screen timeout; English (United States) as the default language (`0002`; OH's default is Chinese); SceneBoard as wukong100 (window manager feature, preinstall entries, the prebuilt's signing fingerprint, settings files) and RenderService uni-render; audio in ALSA mode with alsa-lib's configuration where libasound reads it, the OnePlus 6 card and a 7.0-format policy config (`0003`); SELinux, permissive (`0004`); the image configs' file-contexts path (`0005`) |
+| [`device/board/oneplus`](../../common/patches/oh/device/board/oneplus) | 5.10.194 modules; `/data` on tmpfs with the token setup redone after the mount (otherwise every native service has access token 0, samgr rejects them all and init panics the kernel); USB controller `a600000.dwc3` (the 6.6 name `a600000.usb` leaves hdc without USB); optional log dumper; the kernel wake lock `no_suspend`; `icc_osm_l3` so the CPU frequency driver probes; with SceneBoard, `audio_server` stopped at boot while there was no sound card (started again by `0006`); `/data` on the `ohdata` partition when the phone has one (`0003`, see [Persistent OH](#persistent-oh-optional)); the OnePlus 6's speaker amplifier driver (`0004`); audio through OH's ALSA adapter with OnePlus 6 hooks (`0005`, `0006`); the suspend gate that releases `no_suspend` on a plugged boot with the charger wakeup source held (`0011`, oh-7.0.0.39-drivers line, after its device proof; see Known limitations) |
+| [`vendor/oneplus`](../../common/patches/oh/vendor/oneplus) | parts OH 6.1 needs in the fajita product config; drop two features 6.1 rejects; Wi-Fi as on rk3568 (nl80211 driver client, default chip HAL, chip driver service); no auto-suspend on screen timeout; English (United States) as the default language (`0002`; OH's default is Chinese); SceneBoard as wukong100 (window manager feature, preinstall entries, the prebuilt's signing fingerprint, settings files) and RenderService uni-render; audio in ALSA mode with alsa-lib's configuration where libasound reads it, the OnePlus 6 card and a 7.0-format policy config (`0003`); SELinux, permissive (`0004`); the image configs' file-contexts path (`0005`); the suspend gate's Westlake switch `persist.oh.drv.suspend_gate.allow_westlake`, default false (`0010`) |
 | [`foundation/communication/wifi`](../../common/patches/oh/foundation/communication/wifi) | scan results: the beacon P2P element was read past the end of the probe-response buffer (crashed the Wi-Fi service on 7.0) |
 | [`device/soc/qualcomm`](../../common/patches/oh/device/soc/qualcomm) | the display HDI libraries wait for the IDL headers they include (v1.1-v1.3); without it a clean build can fail with `'v1_2/display_composer_type.h' file not found`. The gralloc pads buffers to 16 rows: Mesa's GPU resolves 16x4 pixel blocks past the end of buffers whose height is not a multiple of 4 (IOMMU faults, CP illegal instruction, hangs). Vendor libraries the port lacked: Bluetooth (`0003`, the kernel's HCI user channel) and GNSS (`0004`, a QMI LOC client for the modem). Five service configs named SELinux domains the policy does not have (`0005`) |
 | [`kernel/0001`](patches/kernel/0001-shmem-user-xattrs.patch) | `user.*` xattrs on tmpfs (upstream since 6.6): OH's databases set `user.security`; without it no app installs and the phone sits on the boot animation |

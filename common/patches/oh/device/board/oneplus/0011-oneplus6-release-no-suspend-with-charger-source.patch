@@ -1,0 +1,235 @@
+D6 round 2: release the boot-time wake lock no_suspend only when the charger wakeup source is present.
+
+board 0001 takes "no_suspend" in the init job, so the kernel never suspends: s2idle powers the dwc3 gadget down
+(dwc3_suspend_common), which the PC sees as an unplug, and hdc is lost. It also keeps every unplugged phone awake.
+
+Since kernel 0012 + 0014 (#24, #30) the pmi8998 charger binds and holds its own wakeup source
+(c440000.spmi:pmic@2:charger@1000) while USB power is present (op6-22 window C: active_count 1, active_time_ms ~
+uptime). OH's suspend loop (power_host AutoSuspendLoop) blocks on /sys/power/wakeup_count while any source is active.
+
+Fail-safe by construction: the early no_suspend stays, so every kernel boots exactly as today. A new one-shot,
+suspend_gate (/vendor/etc/suspend-gate.sh, started by init at bootevent.boot.completed, the logdump.sh pattern),
+releases it (write no_suspend to /sys/power/wake_unlock) only if:
+- /sys/class/power_supply/pmi8998-charger exists and the charger@1000 wakeup source exists (polled up to 60 s);
+- plugged (online=1): that source is active now (active_time_ms > 0; up to 10 s for the status work);
+- unplugged at boot (online=0): KEPT in round 2 (pre-review: resume and plug-in wake on 7.0.0.39 are unproven, and a
+  phone that suspends on an unpowered port cannot be recovered remotely); a later round may release it after B4;
+- Westlake / unified-r1 phones: one switch, persist.oh.drv.suspend_gate.allow_westlake (vendor/oneplus 0010 sets the
+  default false in hardware_fajita.para). Detected by any of: /data/local/tmp/a2hlab-installed/westlake-boot.sh (run
+  by westlake.cfg; it takes no_suspend itself), a /system/android path (unified-r1's runtime bind target; the stock
+  image has none), a /proc/mounts entry on /system/android. Detected and the switch is not "true" -> keep
+  ("keep no_suspend: (westlake, allow_westlake=false; found: ...)"). Detection that cannot be done (/proc/mounts
+  unreadable, /data not mounted, no /data/local/tmp) -> keep. Enable later without a rebuild:
+  `param set persist.oh.drv.suspend_gate.allow_westlake true` (root shell) + reboot (westlake-boot.sh still takes the lock itself
+  until its own follow-up on main).
+Anything else (no charger: boot image without 0014; no source: without 0012; unreadable online; plugged with the
+source inactive) keeps no_suspend. The release is covered by a 15 s timed lock ("suspend_gate"), so there is no
+instant with neither lock nor held source; right after it, a plugged phone whose source is not active takes the lock
+again (also if it was unplugged meanwhile: round 2 keeps the lock then). Then the script watches for the rest of the
+boot (v4, pre-review): while plugged with the source held it renews a 12 s timed lock "suspend_gate" every 5 s, so the
+time between two checks is always covered and the phone never depends on the source alone while a check is pending
+(in OH SLEEP the suspend loop runs constantly). The first check that finds USB power without the source held (kernel
+0012's remaining holes: the hold comes only from a status-work run; usbin-icl-change does not re-run it; a later 0 read
+relaxes it; round-3 kernel fix pending), or no USB power / an unreadable online (round 2 never suspends unpowered),
+takes no_suspend again while the timed lock is still valid, logs it with the number of good checks, and stops. A false
+miss only ends the release for this boot. So in round 2 a plugged phone is always held by a lock the script controls
+plus the charger source; the device proof checks from the log that the source alone stayed held (no re-take).
+Every re-take writes a plain suspend_gate first (no new wakelock node, so no ENOSPC under PM_WAKELOCKS_GC) and then
+no_suspend; the release counts only if the lock list shows suspend_gate. Known limits: if the script dies, the timed
+lock lapses within 12 s and the source alone holds a plugged phone (the round-3 design; the proof pings hdc); the
+shared lock name (the release also drops a no_suspend that someone took by hand, or westlake-boot.sh took with
+allow_westlake=true, in the same seconds; Westlake should take its own lock name in its follow-up); the switch persists
+only with the ohdata partition (persist params live on /data; on the tmpfs /data fallback it resets at boot).
+The service runs as u:r:su:s0 like westlake_boot. Every decision is logged
+to /dev/kmsg as "suspend-gate: ...".
+
+Release manifest: suspend needs a boot image >= r1e (kernel 0012 + 0014, battery node). On older kernels (v2-r2,
+r1..r1d) this vendor stays no_suspend: fail-safe.
+
+The vendor-keep-nosuspend image (this tree without 0011) stays the fallback until the device proof (2 h idle on a hub
+port from OH SLEEP, hdc every 60 s, no suspend while plugged) passes.
+
+diff --git a/fajita/cfg/BUILD.gn b/fajita/cfg/BUILD.gn
+index 7bb26e8..f13352d 100755
+--- a/fajita/cfg/BUILD.gn
++++ b/fajita/cfg/BUILD.gn
+@@ -62,6 +62,13 @@ ohos_prebuilt_etc("hdc-serial.sh") {
+   part_name = "qualcomm_products"
+ }
+ 
++ohos_prebuilt_etc("suspend-gate.sh") {
++  install_enable = true
++  source = "suspend-gate.sh"
++  install_images = [ chipset_base_dir ]
++  part_name = "qualcomm_products"
++}
++
+ ohos_prebuilt_etc("mount-data.sh") {
+   install_enable = true
+   source = "mount-data.sh"
+@@ -106,6 +113,7 @@ group("init_configs") {
+     ":logdump.sh",
+     ":mount-data.sh",
+     ":hdc-serial.sh",
++    ":suspend-gate.sh",
+     ":modprobe",
+     ":westlake.cfg",
+   ]
+diff --git a/fajita/cfg/init.fajita.cfg b/fajita/cfg/init.fajita.cfg
+index 32de109..005d691 100755
+--- a/fajita/cfg/init.fajita.cfg
++++ b/fajita/cfg/init.fajita.cfg
+@@ -71,6 +71,12 @@
+                 "chmod 0777 /sys/class/backlight/ae94000.dsi.0/brightness",
+                 "chmod 0777 /sys/class/backlight/ae94000.dsi.0/max_brightness"
+             ]
++        }, {
++            "name" : "param:bootevent.boot.completed=true",
++            "condition" : "bootevent.boot.completed=true",
++            "cmds" : [
++                "start suspend_gate"
++            ]
+         }
+     ],
+     "services" : [{
+@@ -81,6 +87,15 @@
+             "once" : 1,
+             "sandbox" : 0,
+             "start-mode" : "condition"
++        }, {
++            "name" : "suspend_gate",
++            "path" : ["/system/bin/sh", "/vendor/etc/suspend-gate.sh"],
++            "secon" : "u:r:su:s0",
++            "uid" : "root",
++            "gid" : ["root", "system"],
++            "once" : 1,
++            "sandbox" : 0,
++            "start-mode" : "condition"
+         }
+     ]
+ }
+diff --git a/fajita/cfg/suspend-gate.sh b/fajita/cfg/suspend-gate.sh
+new file mode 100644
+index 0000000..9da174b
+--- /dev/null
++++ b/fajita/cfg/suspend-gate.sh
+@@ -0,0 +1,119 @@
++#!/system/bin/sh
++# Releases the boot-time wake lock no_suspend (init.fajita.cfg, init job) only when the pmi8998 charger can keep a
++# plugged phone awake by itself (kernel 0012 + 0014: its wakeup source c440000.spmi:pmic@2:charger@1000 is held while
++# USB power is present). Anything else keeps no_suspend, so a vendor image paired with an older boot image (no battery
++# node, no charger source) behaves exactly as before. Round 2 releases only on a plugged boot with the source held, then
++# watches: a 12 s timed lock renewed every 5 s while plugged with the source held; the first miss or any unplug -> no_suspend again.
++# Started once by init at bootevent.boot.completed. Every decision goes to /dev/kmsg as "suspend-gate: ...".
++PATH=/system/bin:/bin
++log() { echo "suspend-gate: $*" > /dev/kmsg; }
++keep() { log "keep no_suspend: $*"; exit 0; }
++psy=/sys/class/power_supply/pmi8998-charger
++# take the lock again: first suspend_gate as a plain (permanent) lock, which needs no new wakelock node (with
++# PM_WAKELOCKS_GC an idle no_suspend node may have been freed, and re-creating it fails with ENOSPC past 100 locks),
++# then no_suspend; log if neither is listed afterwards
++retake() {
++    echo suspend_gate 2>/dev/null > /sys/power/wake_lock
++    echo no_suspend 2>/dev/null > /sys/power/wake_lock
++    case " $(cat /sys/power/wake_lock 2>/dev/null) " in
++        *" no_suspend "*|*" suspend_gate "*) ;;
++        *) log "WARNING: neither no_suspend nor suspend_gate is listed in /sys/power/wake_lock after the re-take" ;;
++    esac
++}
++
++# the charger's own wakeup source (0012), not the power-supply core's transient pmi8998-charger source
++src_dir() {
++    for w in /sys/class/wakeup/wakeup*; do
++        case "$(cat "$w/name" 2>/dev/null)" in *:charger@1000) echo "$w"; return 0 ;; esac
++    done
++    return 1
++}
++# held = active now (active_time_ms > 0 only while the source is active)
++held() { t=$(cat "$1/active_time_ms" 2>/dev/null); case "$t" in ""|0|*[!0-9]*) return 1 ;; esac; return 0; }
++
++# Westlake / unified-r1 phones: one switch, persist.oh.drv.suspend_gate.allow_westlake (vendor default false).
++# Detected by any of: the Westlake boot script on /data (westlake.cfg runs it; it takes no_suspend itself), a
++# /system/android path (unified-r1 binds its runtime there; the stock image has none), or a mount on /system/android.
++# Detection that cannot be done (mount table unreadable, /data not mounted, /data/local/tmp missing) keeps the lock.
++allow=$(param get persist.oh.drv.suspend_gate.allow_westlake 2>/dev/null); allow=${allow%% *}
++case "$allow" in true|false) ;; *) allow="unset/err" ;; esac
++mounts=$(cat /proc/mounts 2>/dev/null)
++[ -n "$mounts" ] || keep "westlake detection failed: /proc/mounts unreadable"
++case "$mounts" in *" /data "*) ;; *) keep "westlake detection failed: /data not mounted" ;; esac
++[ -d /data/local/tmp ] || keep "westlake detection failed: no /data/local/tmp"
++wl=""
++[ -e /data/local/tmp/a2hlab-installed/westlake-boot.sh ] && wl="$wl westlake-boot.sh"
++[ -e /system/android ] && wl="$wl /system/android"
++case "$mounts" in *" /system/android "*) wl="$wl mount:/system/android" ;; esac
++if [ -n "$wl" ]; then
++    [ "$allow" = true ] || keep "(westlake, allow_westlake=$allow; found:$wl)"
++    log "westlake found:$wl, allow_westlake=true: gate continues"
++fi
++
++# the charger and its source come from probe; wait up to 60 s in case probe was late
++i=0; w=""
++while [ $i -lt 60 ]; do
++    [ -d "$psy" ] && w=$(src_dir) && break
++    sleep 1; i=$((i + 1))
++done
++[ -d "$psy" ] || keep "no $psy after 60 s (boot image without the battery node, kernel 0014?)"
++[ -n "$w" ] || keep "no charger@1000 wakeup source after 60 s (boot image without kernel 0012?)"
++
++online=$(cat "$psy/online" 2>/dev/null)
++case "$online" in
++    1)  # plugged: the source must be held now; give the status work up to 10 s
++        i=0; while ! held "$w" && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
++        held "$w" || keep "plugged (online=1) but $(cat "$w/name") is not active" ;;
++    0)  # round 2: an unplugged boot keeps the lock (resume and plug-in wake on 7.0.0.39 are not proven yet)
++        keep "unplugged at boot (online=0); round 2 releases only on a plugged boot" ;;
++    *)  keep "cannot read $psy/online ('$online')" ;;
++esac
++
++# a 15 s timed hold covers the release and the re-check, so there is no instant with neither lock nor held source
++echo "suspend_gate 15000000000" 2>/dev/null > /sys/power/wake_lock || keep "could not take the 15 s timed lock suspend_gate"
++echo no_suspend 2>/dev/null > /sys/power/wake_unlock
++# still plugged with the source held, or the lock goes back (an unplug during the release keeps the round-2 rule)
++now=$(cat "$psy/online" 2>/dev/null)
++if [ "$now" != 1 ] || ! held "$w"; then
++    retake
++    keep "state changed during the release (online=$now, source held: $(held "$w" && echo yes || echo no)); lock taken again"
++fi
++# the release counts only if the lock list is readable, lacks no_suspend and shows the timed lock suspend_gate
++locks=" $(cat /sys/power/wake_lock 2>/dev/null) "
++case "$locks" in
++    *" no_suspend "*) keep "release failed: no_suspend still listed" ;;
++    *" suspend_gate "*) ;;
++    *) retake; keep "cannot confirm the timed lock suspend_gate (wake_lock read:$locks); lock taken again" ;;
++esac
++log "released no_suspend (online=$online, $(cat "$w/name") active_time_ms=$(cat "$w/active_time_ms"))"
++
++# Watch for the rest of the boot. While plugged with the source held, a 12 s timed lock is renewed every 5 s, so the
++# time between two checks is always covered and the phone never depends on the source alone while the next check is
++# pending (v3 pre-review: in OH SLEEP the suspend loop would freeze the phone before a 2-miss check could act).
++# The first check that finds USB power without the source held (kernel 0012 holds only from a status-work run and a
++# later 0 read relaxes it; round-3 kernel fix pending), or no USB power / an unreadable online (round 2 keeps the
++# lock without USB power: resume and plug-in wake on 7.0.0.39 are unproven), takes no_suspend again while the timed
++# lock is still valid, and stops. A false miss only ends the release for this boot (fail-safe).
++# Known exception: if this script dies, the timed lock lapses within 12 s and the charger source alone keeps a
++# plugged phone awake (the round-3 design); the device proof pings hdc every 60 s to catch it.
++n=0
++while :; do
++    on=$(cat "$psy/online" 2>/dev/null)
++    if [ "$on" = 1 ] && held "$w"; then
++        if ! echo "suspend_gate 12000000000" 2>/dev/null > /sys/power/wake_lock; then
++            retake
++            keep "could not renew the timed lock suspend_gate after $n checks; lock taken again for this boot"
++        fi
++        n=$((n + 1))
++        sleep 5 || { retake; keep "sleep failed after $n checks; lock taken again for this boot"; }
++        continue
++    fi
++    retake
++    if [ "$on" = 1 ]; then
++        why="plugged but $(cat "$w/name") not held"
++    else
++        why="USB power gone or unreadable (online='$on')"
++    fi
++    log "$why after $n checks: no_suspend taken again for this boot"
++    exit 0
++done
