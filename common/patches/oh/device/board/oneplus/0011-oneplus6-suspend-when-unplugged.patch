@@ -1,0 +1,33 @@
+D6 round 2: drop the boot-time wake lock no_suspend; the pmi8998 charger's wakeup source keeps a plugged phone awake.
+
+board 0001 wrote "no_suspend" to /sys/power/wake_lock in the init job, so the kernel never suspended: s2idle powers
+the dwc3 gadget down (dwc3_suspend_common), which the PC sees as an unplug, and hdc was lost. It also kept every
+unplugged phone from ever suspending.
+
+Since kernel 0012 + 0014 (#24, #30) the charger binds and holds its own wakeup source
+(c440000.spmi:pmic@2:charger@1000) for as long as USB power is present: pm_stay_awake on every status-work run while
+USBIN is online, pm_relax when it goes offline; usb-plugin edges add a 3 s wakeup event and re-run the status work.
+Window C on op6-22 (r1e kernel) read it active since probe (active ~ uptime, act 1, power/wakeup enabled).
+OH's suspend loop (power_host AutoSuspendLoop) reads /sys/power/wakeup_count, which blocks while any wakeup source is
+active, exactly as with no_suspend. So a plugged phone stays awake and an unplugged phone may suspend.
+
+NOT for the fleet until the device proof: 2 h idle on a hub port with hdc answering every 60 s and
+suspend_stats/success unchanged. Fail-closed fallback: the same build's vendor image without this patch.
+
+Notes:
+- /data/local/tmp/a2hlab-installed/westlake-boot.sh (started by westlake.cfg at boot completed, when present) takes
+  no_suspend again on Westlake-runtime phones; this patch does not change that script.
+- power_suspend.json keeps timeout.action 0 (vendor 0001): screen timeout still never suspends.
+
+diff --git a/fajita/cfg/init.fajita.cfg b/fajita/cfg/init.fajita.cfg
+index 32de109..ab4e6f2 100755
+--- a/fajita/cfg/init.fajita.cfg
++++ b/fajita/cfg/init.fajita.cfg
+@@ -33,7 +33,6 @@
+                 "write /proc/sys/kernel/hung_task_timeout_secs 90",
+                 "write /sys/kernel/hungtask/enable on",
+                 "write /sys/kernel/hungtask/monitorlist whitelist,init,appspawn",
+-                "write /sys/power/wake_lock no_suspend",
+                 "chown system system /sys/kernel/hungtask/userlist"
+             ]
+         }, {
