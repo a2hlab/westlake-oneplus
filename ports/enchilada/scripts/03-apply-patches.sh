@@ -77,12 +77,29 @@ for d in "${dirs[@]}"; do
   mapfile -t ps < <(printf '%s\n' "${entries[@]}" | awk -F'\t' -v d="$d" '$1 == d { print $2 }')
   for ((i = 0; i < ${#ps[@]}; i++)); do ps[i]=$(realpath "${ps[i]}"); done
   k=$(applied_count "$d" "${ps[@]}")
+  # CHECK_ONLY: the patches not yet applied are checked as a series, each on top of the ones before it, in a copy of
+  # the files they touch (checked one by one against the tree, a patch whose context an earlier one adds, such as
+  # build 0002 after the port's 0006=build, failed the dry run although the real run applies it).
+  chk=""
+  if [ "${CHECK_ONLY:-0}" = 1 ] && ((k < ${#ps[@]})); then
+    chk=$(mktemp -d /tmp/apply-check.XXXXXX)
+    for f in $(sed -n -e 's#^+++ b/##p' -e 's#^diff --git a/.* b/##p' "${ps[@]:k}" | sort -u); do
+      if [ -e "$d/$f" ]; then mkdir -p "$chk/$(dirname "$f")"; cp -p "$d/$f" "$chk/$f"; fi
+    done
+  fi
   for ((i = 0; i < ${#ps[@]}; i++)); do
     p=${ps[i]}; name=${p#$REPO_DIR/}; name=${name#${COMMON_DIR%/common}/}; name=${name#$OH_ROOT/}
     if ((i < k)); then
       echo "  already applied: $name -> ${d#$OH_ROOT/}"
+    elif [ -n "$chk" ]; then
+      if (cd "$chk" && git apply --whitespace=nowarn "$p" >/dev/null 2>&1); then
+        echo "  would apply:     $name -> ${d#$OH_ROOT/}"
+      else
+        (cd "$chk" && git apply --check --whitespace=nowarn "$p") || true
+        rm -rf "$chk"
+        die "$p does not apply to $d (after the patches before it)"
+      fi
     elif git -C "$d" apply --check --whitespace=nowarn "$p" >/dev/null 2>&1; then
-      if [ "${CHECK_ONLY:-0}" = 1 ]; then echo "  would apply:     $name -> ${d#$OH_ROOT/}"; continue; fi
       git -C "$d" apply --verbose --whitespace=nowarn "$p"
       echo "  applied:         $name -> ${d#$OH_ROOT/}"
     else
@@ -90,6 +107,7 @@ for d in "${dirs[@]}"; do
       die "$p does not apply to $d"
     fi
   done
+  if [ -n "$chk" ]; then rm -rf "$chk"; fi
 done
 [ "${CHECK_ONLY:-0}" = 1 ] && exit 0
 
