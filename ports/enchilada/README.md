@@ -137,13 +137,14 @@ Known limitations:
   which replaces OH and leaves Android on slot B, where `10-install.sh` will not install.
 - The device reports itself as "Oneplus 6T" / model "Fajita" (strings of the port it is based on).
 - Suspend. The kernel's suspend (s2idle) disconnects USB, and with it hdc, and it loops (seen on 6.1, same kernel):
-  the modem (`1e40000.ipa`) wakes the kernel every few seconds and OH suspends it again. Until board patch 0011,
-  `init.fajita.cfg` held the kernel wake lock `no_suspend` from boot, which OH's suspend loop (power_host) waits on.
-  With 0011 (oh-7.0.0.39-drivers line, only after its device proof) the lock is gone: the pmi8998 charger holds its
-  wakeup source while USB power is present (kernel 0012 + 0014), so a plugged phone stays awake and an unplugged one
-  may suspend. **Flash 0011's vendor only with a boot image of the same build** (an older kernel has no charger source:
-  the power key would suspend the phone and drop hdc). On any image, `hdc shell "echo no_suspend > /sys/power/wake_lock"`
-  takes the lock by hand. OH's suspend on screen timeout stays off (vendor patch).
+  the modem (`1e40000.ipa`) wakes the kernel every few seconds and OH suspends it again. `init.fajita.cfg` takes the
+  kernel wake lock `no_suspend` at boot, which OH's suspend loop (power_host) waits on. With board patch 0011
+  (oh-7.0.0.39-drivers line, only after its device proof) the one-shot `suspend_gate` releases it at boot completed,
+  but only when the pmi8998 charger and its wakeup source (kernel 0012 + 0014, boot image r1e or later) are present
+  and, if plugged, held: a plugged phone then stays awake on the charger's source and an unplugged one may suspend.
+  On an older kernel the lock stays (fail-safe). The decision is in dmesg (`suspend-gate:`). On any image,
+  `hdc shell "echo no_suspend > /sys/power/wake_lock"` takes the lock by hand. OH's suspend on screen timeout stays
+  off (vendor patch).
 
 ## What you need
 
