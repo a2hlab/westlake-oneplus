@@ -11,11 +11,11 @@ checked. So OH 255 never reached the panel, and it kept the last level <= 100 wr
   BRIGHTNESS_BASE_PATH, read once (BRIGHTNESS_MAX_LEVEL if unreadable)
 - level 0 is OH's BRIGHTNESS_OFF and stays 0; any level >= 1 (BRIGHTNESS_MIN) gives at least 1, so the slider's
   minimum never blanks the panel
-- a failed or short write is logged with errno and returns DISPLAY_FAILURE
+- a failed write is logged with errno, a short write with its byte count; both return DISPLAY_FAILURE
 - GetBrightness still returns OH's level
 
 diff --git a/sdm845/hardware/display/src/display_device/drm_connector.cpp b/sdm845/hardware/display/src/display_device/drm_connector.cpp
-index aa6d29f..e7b5a96 100755
+index aa6d29f..6666a92 100755
 --- a/sdm845/hardware/display/src/display_device/drm_connector.cpp
 +++ b/sdm845/hardware/display/src/display_device/drm_connector.cpp
 @@ -16,7 +16,13 @@
@@ -83,7 +83,7 @@ index aa6d29f..e7b5a96 100755
  
      brFd = open(BRIGHTNESS_BASE_PATH, O_RDWR);
      if (brFd < 0) {
-@@ -130,15 +174,21 @@ int32_t DrmConnector::SetBrightness(uint32_t level)
+@@ -130,15 +174,26 @@ int32_t DrmConnector::SetBrightness(uint32_t level)
          return DISPLAY_FAILURE;
      }
  
@@ -99,9 +99,14 @@ index aa6d29f..e7b5a96 100755
 +    ssize_t written = write(brFd, buffer, bytes);
 +    int writeErr = errno;
      close(brFd);
++    if (written < 0) {
++        DISPLAY_LOGE("write backlight %{public}u (level %{public}u) failed: errno %{public}d (%{public}s)",
++            value, level, writeErr, strerror(writeErr));
++        return DISPLAY_FAILURE;
++    }
 +    if (written != bytes) {
-+        DISPLAY_LOGE("write backlight %{public}u (level %{public}u) failed: %{public}zd, errno %{public}d (%{public}s)",
-+            value, level, written, writeErr, strerror(writeErr));
++        DISPLAY_LOGE("write backlight %{public}u (level %{public}u) short: %{public}zd of %{public}d bytes",
++            value, level, written, bytes);
 +        return DISPLAY_FAILURE;
 +    }
  
