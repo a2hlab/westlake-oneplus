@@ -17,7 +17,13 @@ booting late and restarting (DEL_SERVER / NEW_SERVER). Built as C; needs the bui
 patches/oh/build/0007 and the vendor param of patches/oh/vendor/oneplus/0008.
 
 Compile-checked against the OH 7.0.0.39 ril_adapter and hilog headers (clang 15, -Wall -Wextra -Werror) and
-host-tested with a fake QMI transport; not yet run on a phone.
+host-tested with a fake QMI transport. On op6-22 (round r1c) riladapter_host maps it and holds 4 extra non-unix
+sockets (the QRTR control socket plus DMS, NAS, UIM); its hilog lines had rolled out of the buffer (see below).
+
+Diagnostics: hilog's 256 KB core buffer rolls over within seconds of boot on this board, so the library's start-up
+lines are usually gone when read. It logs one "status:" line (QMI services up/down, radio, SIM state, CS
+registration, responses/errors per module, notifications) at the end of the 60 s start-up grace period and then
+every 5 minutes; vendor/oneplus 0009 also raises the core buffer to 4 MB.
 
 diff --git a/sdm845/hardware/BUILD.gn b/sdm845/hardware/BUILD.gn
 index e0dca2d..f151bce 100644
@@ -70,10 +76,10 @@ index 0000000..a3d7167
 +}
 diff --git a/sdm845/hardware/ril/qmi_transport.c b/sdm845/hardware/ril/qmi_transport.c
 new file mode 100644
-index 0000000..f013194
+index 0000000..60f031a
 --- /dev/null
 +++ b/sdm845/hardware/ril/qmi_transport.c
-@@ -0,0 +1,743 @@
+@@ -0,0 +1,754 @@
 +/*
 + * QMI over QRTR for libril_vendor_qmi: one QRTR socket per QMI service (DMS, NAS, UIM) and one control socket that
 + * holds QRTR name-service lookups for the three services, so the library sees them appear (modem boot) and go away
@@ -180,6 +186,7 @@ index 0000000..f013194
 +static int g_ctrl = -1;              /* reader-thread only */
 +static bool g_relookup;              /* reader-thread only: reopen the control socket to re-list servers */
 +static QmiIndicationFn g_onIndication;
++static QmiStatusFn g_onStatus;
 +static QmiServiceFn g_onService;
 +static uint8_t g_rx[RX_BUF_SIZE];    /* reader-thread only */
 +
@@ -719,12 +726,13 @@ index 0000000..f013194
 +static void *Worker(void *arg)
 +{
 +    (void)arg;
-+    struct timespec grace;
-+    MonotonicDeadline(&grace, QMI_STARTUP_GRACE_MS);
++    struct timespec deadline; /* the end of the grace period, then the next status line */
++    MonotonicDeadline(&deadline, QMI_STARTUP_GRACE_MS);
 +    for (;;) {
 +        bool changed[QMI_SVC_COUNT];
 +        bool up[QMI_SVC_COUNT];
 +        bool graceEnded = false;
++        bool status = false;
 +        Ind *inds = NULL;
 +        pthread_mutex_lock(&g_lock);
 +        for (;;) {
@@ -732,16 +740,21 @@ index 0000000..f013194
 +            for (int i = 0; i < QMI_SVC_COUNT; i++) {
 +                any = any || g_svc[i].changed;
 +            }
-+            if (any) {
++            /* checked on every wake-up, so a steady stream of indications cannot hold the deadline off */
++            struct timespec now;
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            if (now.tv_sec > deadline.tv_sec || (now.tv_sec == deadline.tv_sec && now.tv_nsec >= deadline.tv_nsec)) {
++                if (!g_graceOver) {
++                    g_graceOver = true;
++                    graceEnded = true;
++                }
++                status = true;
++                MonotonicDeadline(&deadline, QMI_STATUS_PERIOD_MS);
++            }
++            if (any || status) {
 +                break;
 +            }
-+            if (g_graceOver) {
-+                pthread_cond_wait(&g_workCond, &g_lock);
-+            } else if (pthread_cond_timedwait(&g_workCond, &g_lock, &grace) == ETIMEDOUT) {
-+                g_graceOver = true;
-+                graceEnded = true;
-+                break;
-+            }
++            (void)pthread_cond_timedwait(&g_workCond, &g_lock, &deadline);
 +        }
 +        for (int i = 0; i < QMI_SVC_COUNT; i++) {
 +            changed[i] = g_svc[i].changed;
@@ -769,11 +782,14 @@ index 0000000..f013194
 +            free(inds);
 +            inds = next;
 +        }
++        if (status && g_onStatus != NULL) {
++            g_onStatus();
++        }
 +    }
 +    return NULL;
 +}
 +
-+int QmiStart(QmiIndicationFn onIndication, QmiServiceFn onService)
++int QmiStart(QmiIndicationFn onIndication, QmiServiceFn onService, QmiStatusFn onStatus)
 +{
 +    static bool started = false;
 +    pthread_mutex_lock(&g_lock);
@@ -784,6 +800,7 @@ index 0000000..f013194
 +    started = true;
 +    g_onIndication = onIndication;
 +    g_onService = onService;
++    g_onStatus = onStatus;
 +    for (int i = 0; i < QMI_SVC_COUNT; i++) {
 +        g_svc[i].fd = -1;
 +        g_svc[i].up = false;
@@ -819,10 +836,10 @@ index 0000000..f013194
 +}
 diff --git a/sdm845/hardware/ril/ril_modem.c b/sdm845/hardware/ril/ril_modem.c
 new file mode 100644
-index 0000000..87d3275
+index 0000000..6213822
 --- /dev/null
 +++ b/sdm845/hardware/ril/ril_modem.c
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,256 @@
 +/*
 + * Modem ops on QMI DMS (0x02): radio power (DMS operating mode), IMEI/IMEISV/MEID, baseband version.
 + * Radio on = operating mode ONLINE; radio off = LOW_POWER (reversible). OFFLINE/RESET are never requested.
@@ -879,6 +896,14 @@ index 0000000..87d3275
 +    bool on = g_radioState == HRIL_RADIO_POWER_STATE_ON;
 +    pthread_mutex_unlock(&g_modemLock);
 +    return on;
++}
++
++int32_t ModemRadioState(void)
++{
++    pthread_mutex_lock(&g_modemLock);
++    int32_t state = g_radioState;
++    pthread_mutex_unlock(&g_modemLock);
++    return state;
 +}
 +
 +static int QueryMode(uint8_t *mode)
@@ -1073,10 +1098,10 @@ index 0000000..87d3275
 +};
 diff --git a/sdm845/hardware/ril/ril_network.c b/sdm845/hardware/ril/ril_network.c
 new file mode 100644
-index 0000000..846e865
+index 0000000..55ab0ae
 --- /dev/null
 +++ b/sdm845/hardware/ril/ril_network.c
-@@ -0,0 +1,776 @@
+@@ -0,0 +1,785 @@
 +/*
 + * Network ops on QMI NAS (0x03): registration (serving system), operator, signal strength, the serving cell,
 + * selection mode / preferred network (read only) and a manual network scan. Registration and signal changes come
@@ -1739,6 +1764,15 @@ index 0000000..846e865
 +    info->actName = info->sysModeName;
 +}
 +
++void NetworkSummary(int32_t *csReg, int32_t *radioTech)
++{
++    pthread_mutex_lock(&g_netLock);
++    Serving s = g_serving;
++    pthread_mutex_unlock(&g_netLock);
++    *csReg = RegStatus(&s, CS_REG_TYPE);
++    *radioTech = RadioTech(BestRat(&s));
++}
++
 +int NetworkVoiceRadioInfo(HRilVoiceRadioInfo *info)
 +{
 +    Serving s;
@@ -1855,10 +1889,10 @@ index 0000000..846e865
 +};
 diff --git a/sdm845/hardware/ril/ril_qmi.h b/sdm845/hardware/ril/ril_qmi.h
 new file mode 100644
-index 0000000..a9bfa91
+index 0000000..3d8556c
 --- /dev/null
 +++ b/sdm845/hardware/ril/ril_qmi.h
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,120 @@
 +/*
 + * libril_vendor_qmi.z.so for the OnePlus 6 (OpenHarmony): the RIL vendor library OH's ril_adapter loads
 + * (const.sys.radio.vendorlib.path, symbol RilInitOps), on the SDM845 modem's QMI services over QRTR.
@@ -1912,11 +1946,17 @@ index 0000000..a9bfa91
 +} QmiResp;
 +
 +typedef void (*QmiIndicationFn)(int svc, uint16_t msgId, const uint8_t *body, size_t len);
-+/* both called on the worker thread (they may make requests). onService(svc, false) also comes once when a service
-+ * has not appeared within QMI_STARTUP_GRACE_MS. */
++/* all called on the worker thread (they may make requests). onService(svc, false) also comes once when a service
++ * has not appeared within QMI_STARTUP_GRACE_MS. onStatus comes at the end of the grace period and then every
++ * QMI_STATUS_PERIOD_MS of awake time (CLOCK_MONOTONIC stops in suspend): hilog's core buffer is small and rolls over
++ * within seconds of boot, so the boot-time lines are usually gone by the time anyone reads them; the periodic line
++ * keeps the state readable. The SIM field is the last card status seen: read it with the UIM up/down field. */
 +typedef void (*QmiServiceFn)(int svc, bool up);
++typedef void (*QmiStatusFn)(void);
 +
-+int QmiStart(QmiIndicationFn onIndication, QmiServiceFn onService);
++#define QMI_STATUS_PERIOD_MS 300000
++
++int QmiStart(QmiIndicationFn onIndication, QmiServiceFn onService, QmiStatusFn onStatus);
 +bool QmiIsUp(int svc);
 +bool QmiStartupGraceOver(void);
 +void QmiMsgInit(QmiMsg *m);
@@ -1937,19 +1977,21 @@ index 0000000..a9bfa91
 +void RilRespond(int module, const ReqDataInfo *req, int32_t err, const void *data, size_t len);
 +void RilNotify(int module, int32_t notifyId, const void *data, size_t len);
 +int32_t RilErr(int qmiRet);
-+enum RilModule { RIL_MOD_MODEM, RIL_MOD_SIM, RIL_MOD_NETWORK };
++enum RilModule { RIL_MOD_MODEM, RIL_MOD_SIM, RIL_MOD_NETWORK, RIL_MOD_COUNT };
 +
 +/* modem (ril_modem.c) */
 +extern const HRilModemReq g_rilModemOps;
 +void ModemServiceChanged(bool up);
 +void ModemIndication(uint16_t msgId, const uint8_t *body, size_t len);
 +bool ModemRadioOn(void);
++int32_t ModemRadioState(void);
 +
 +/* SIM (ril_sim.c) */
 +extern const HRilSimReq g_rilSimOps;
 +void SimServiceChanged(bool up);
 +void SimIndication(uint16_t msgId, const uint8_t *body, size_t len);
 +bool SimCardReady(void);
++void SimSummary(int32_t *simState, int32_t *simType); /* the last card status seen, as HRil values */
 +
 +/* network (ril_network.c) */
 +extern const HRilNetworkReq g_rilNetworkOps;
@@ -1957,6 +1999,7 @@ index 0000000..a9bfa91
 +void NetworkIndication(uint16_t msgId, const uint8_t *body, size_t len);
 +/* for GetVoiceRadioTechnology: the serving system as an HRilVoiceRadioInfo (static strings) */
 +int NetworkVoiceRadioInfo(HRilVoiceRadioInfo *info);
++void NetworkSummary(int32_t *csReg, int32_t *radioTech); /* the last serving system seen, as HRil values */
 +
 +/* little-endian readers */
 +static inline uint16_t RdU16(const uint8_t *p)
@@ -1972,10 +2015,10 @@ index 0000000..a9bfa91
 +#endif /* RIL_QMI_H */
 diff --git a/sdm845/hardware/ril/ril_sim.c b/sdm845/hardware/ril/ril_sim.c
 new file mode 100644
-index 0000000..59048e8
+index 0000000..0f70b27
 --- /dev/null
 +++ b/sdm845/hardware/ril/ril_sim.c
-@@ -0,0 +1,685 @@
+@@ -0,0 +1,693 @@
 +/*
 + * SIM ops on QMI UIM (0x0B): card status (card recognition), SIM file I/O for core_service's SIM file loading
 + * (READ BINARY, READ RECORD, GET RESPONSE), IMSI, the SC lock query. No PIN entry, STK or APDU channels (P1).
@@ -2191,6 +2234,14 @@ index 0000000..59048e8
 +    }
 +    pthread_mutex_unlock(&g_simLock);
 +    return changed;
++}
++
++void SimSummary(int32_t *simState, int32_t *simType)
++{
++    pthread_mutex_lock(&g_simLock);
++    *simState = MapState(&g_card);
++    *simType = MapType(&g_card);
++    pthread_mutex_unlock(&g_simLock);
 +}
 +
 +bool SimCardReady(void)
@@ -2663,10 +2714,10 @@ index 0000000..59048e8
 +};
 diff --git a/sdm845/hardware/ril/ril_vendor_qmi.c b/sdm845/hardware/ril/ril_vendor_qmi.c
 new file mode 100644
-index 0000000..25479ca
+index 0000000..e224578
 --- /dev/null
 +++ b/sdm845/hardware/ril/ril_vendor_qmi.c
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,177 @@
 +/*
 + * libril_vendor_qmi.z.so: entry point (RilInitOps) and the report helpers. ril_adapter (hril_hdf.c) dlopens the
 + * library named by const.sys.radio.vendorlib.path and calls RilInitOps once; it must return at once, so QMI comes up
@@ -2710,11 +2761,21 @@ index 0000000..25479ca
 +    }
 +}
 +
++/* responses sent per module, and how many of them were errors: the status line shows that core_service's requests
++ * reach the library */
++static uint32_t g_responses[RIL_MOD_COUNT];
++static uint32_t g_errors[RIL_MOD_COUNT];
++static uint32_t g_notifications;
++
 +void RilRespond(int module, const ReqDataInfo *req, int32_t err, const void *data, size_t len)
 +{
 +    ReportFn fn = ModuleFn(module);
-+    if (fn == NULL || req == NULL) {
++    if (fn == NULL || req == NULL || module < 0 || module >= RIL_MOD_COUNT) {
 +        return;
++    }
++    __atomic_fetch_add(&g_responses[module], 1, __ATOMIC_RELAXED);
++    if (err != HRIL_ERR_SUCCESS) {
++        __atomic_fetch_add(&g_errors[module], 1, __ATOMIC_RELAXED);
 +    }
 +    struct ReportInfo ri;
 +    memset(&ri, 0, sizeof(ri));
@@ -2732,6 +2793,7 @@ index 0000000..25479ca
 +    if (fn == NULL) {
 +        return;
 +    }
++    __atomic_fetch_add(&g_notifications, 1, __ATOMIC_RELAXED);
 +    struct ReportInfo ri;
 +    memset(&ri, 0, sizeof(ri));
 +    ri.requestInfo = NULL;
@@ -2796,6 +2858,30 @@ index 0000000..25479ca
 +    }
 +}
 +
++static uint32_t Count(const uint32_t *c)
++{
++    return __atomic_load_n(c, __ATOMIC_RELAXED);
++}
++
++/* one line with the whole state, at the end of the startup grace period and then every QMI_STATUS_PERIOD_MS */
++static void OnStatus(void)
++{
++    int32_t simState = 0;
++    int32_t simType = 0;
++    int32_t reg = 0;
++    int32_t tech = 0;
++    SimSummary(&simState, &simType);
++    NetworkSummary(&reg, &tech);
++    LOGI("status: DMS %{public}s NAS %{public}s UIM %{public}s, radio %{public}d, SIM state %{public}d type "
++        "%{public}d, CS reg %{public}d tech %{public}d, responses modem %{public}u/%{public}u sim %{public}u/%{public}u "
++        "network %{public}u/%{public}u (all/errors), notifications %{public}u",
++        QmiIsUp(QMI_SVC_DMS) ? "up" : "down", QmiIsUp(QMI_SVC_NAS) ? "up" : "down",
++        QmiIsUp(QMI_SVC_UIM) ? "up" : "down", ModemRadioState(), simState, simType, reg, tech,
++        Count(&g_responses[RIL_MOD_MODEM]), Count(&g_errors[RIL_MOD_MODEM]), Count(&g_responses[RIL_MOD_SIM]),
++        Count(&g_errors[RIL_MOD_SIM]), Count(&g_responses[RIL_MOD_NETWORK]), Count(&g_errors[RIL_MOD_NETWORK]),
++        Count(&g_notifications));
++}
++
 +__attribute__((visibility("default"))) const HRilOps *RilInitOps(const struct HRilReport *reportOps)
 +{
 +    if (reportOps == NULL) {
@@ -2804,7 +2890,7 @@ index 0000000..25479ca
 +    }
 +    g_report = reportOps;
 +    LOGI("QMI RIL (P1: SIM status, registration) starting");
-+    if (QmiStart(OnIndication, OnService) != 0) {
++    if (QmiStart(OnIndication, OnService, OnStatus) != 0) {
 +        LOGE("QMI transport did not start; requests will report the modem closed");
 +    }
 +    return &g_ops;
