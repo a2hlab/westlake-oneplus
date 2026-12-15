@@ -1,0 +1,166 @@
+pstore console: record every kernel message in console-ramoops, whatever console_loglevel is (D7 crash forensics).
+
+The OnePlus 6 boots with loglevel=1 (model.sh: at 4 the framebuffer console drew every kernel error and froze
+the phone). printk drops a record above console_loglevel for every console at once (console_unlock), so the
+pstore console got only emergency messages too: after a freeze, console-ramoops-0 held almost nothing of what led
+up to it.
+
+- console.h: CON_ALL_LEVELS, a console that also wants the records above console_loglevel
+- printk.c console_unlock: a record above console_loglevel is formatted when a console that will print it has
+  CON_ALL_LEVELS (during another console's exclusive replay, only if that console has it), and
+  call_console_drivers hands it only to such consoles. The others (fbcon/tty0) see what they saw before; the
+  console trace event and the "messages dropped" line stay with the records within loglevel. Without such a
+  console the old skip path is unchanged
+- pstore platform.c: the pstore console sets CON_ALL_LEVELS
+- DT ramoops@ac300000: console zone 256 KB -> 1 MB, pmsg 2 MB -> 1 MB (same 4 MB region): with every level the
+  console ring would otherwise hold well under a minute before a freeze
+
+The region is the one already in the board DT (4 MB, ecc 0 by kernel 0003): the node v2-r2 boots with, which gave
+console-ramoops-0 and dmesg-ramoops-* on c6a7330f on 2026-12-04. Checked against the built DTB's reserved-memory
+map: the nearest regions are cont_splash (0x9d400000 + 0x2400000, ends 0x9f800000) and the rmtfs guard page at
+0xf5b00000, so 0xac300000-0xac6fffff overlaps nothing. Bit 128 is free in 5.10 (upstream 6.x uses it for
+CON_SUSPENDED: renumber on a forward port). Round-0 pre-review: no blockers; its five minor findings are in.
+
+diff --git a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+index 3397894b6..ece39e319 100644
+--- a/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
++++ b/arch/arm64/boot/dts/qcom/sdm845-oneplus-common.dtsi
+@@ -73,9 +73,9 @@
+ 			compatible = "ramoops";
+ 			reg = <0 0xac300000 0 0x400000>;
+ 			record-size = <0x40000>;
+-			console-size = <0x40000>;
++			console-size = <0x100000>;	/* 1 MB: every log level goes here (kernel 0013) */
+ 			ftrace-size = <0x40000>;
+-			pmsg-size = <0x200000>;
++			pmsg-size = <0x100000>;
+ 			devinfo-size = <0x1000>;
+ 			ecc-size = <0>;
+ 		};
+diff --git a/fs/pstore/platform.c b/fs/pstore/platform.c
+index 2f89f6e76..5e6dceafe 100644
+--- a/fs/pstore/platform.c
++++ b/fs/pstore/platform.c
+@@ -626,7 +626,11 @@ static void pstore_register_console(void)
+ 	 * Always initialize flags here since prior unregister_console()
+ 	 * calls may have changed settings (specifically CON_ENABLED).
+ 	 */
+-	pstore_console.flags = CON_PRINTBUFFER | CON_ENABLED | CON_ANYTIME;
++	/*
++	 * Every record, whatever console_loglevel says: a phone that boots with loglevel=1 (to keep
++	 * the framebuffer console quiet) still keeps its whole kernel log in console-ramoops.
++	 */
++	pstore_console.flags = CON_PRINTBUFFER | CON_ENABLED | CON_ANYTIME | CON_ALL_LEVELS;
+ 	register_console(&pstore_console);
+ }
+ 
+diff --git a/include/linux/console.h b/include/linux/console.h
+index bc2a749e6..47039d09b 100644
+--- a/include/linux/console.h
++++ b/include/linux/console.h
+@@ -137,6 +137,7 @@ static inline int con_debug_leave(void)
+ #define CON_ANYTIME	(16) /* Safe to call when cpu is offline */
+ #define CON_BRL		(32) /* Used for a braille device */
+ #define CON_EXTENDED	(64) /* Use the extended output format a la /dev/kmsg */
++#define CON_ALL_LEVELS	(128) /* Also gets records above console_loglevel (pstore) */
+ 
+ struct console {
+ 	char	name[16];
+diff --git a/kernel/printk/printk.c b/kernel/printk/printk.c
+index 17a310dcb..8ee716ab9 100644
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -1875,18 +1875,20 @@ static int console_trylock_spinning(void)
+  * The console_lock must be held.
+  */
+ static void call_console_drivers(const char *ext_text, size_t ext_len,
+-				 const char *text, size_t len)
++				 const char *text, size_t len, bool suppressed)
+ {
+ 	static char dropped_text[64];
+ 	size_t dropped_len = 0;
+ 	struct console *con;
+ 
+-	trace_console_rcuidle(text, len);
++	/* the trace event and the dropped-messages line stay with the records within loglevel */
++	if (!suppressed)
++		trace_console_rcuidle(text, len);
+ 
+ 	if (!console_drivers)
+ 		return;
+ 
+-	if (console_dropped) {
++	if (console_dropped && !suppressed) {
+ 		dropped_len = snprintf(dropped_text, sizeof(dropped_text),
+ 				       "** %lu printk messages dropped **\n",
+ 				       console_dropped);
+@@ -1900,6 +1902,9 @@ static void call_console_drivers(const char *ext_text, size_t ext_len,
+ 			continue;
+ 		if (!con->write)
+ 			continue;
++		/* above console_loglevel: only the consoles that want every record */
++		if (suppressed && !(con->flags & CON_ALL_LEVELS))
++			continue;
+ 		if (!cpu_online(smp_processor_id()) &&
+ 		    !(con->flags & CON_ANYTIME))
+ 			continue;
+@@ -2136,7 +2141,7 @@ static ssize_t msg_print_ext_body(char *buf, size_t size,
+ static void console_lock_spinning_enable(void) { }
+ static int console_lock_spinning_disable_and_check(void) { return 0; }
+ static void call_console_drivers(const char *ext_text, size_t ext_len,
+-				 const char *text, size_t len) {}
++				 const char *text, size_t len, bool suppressed) {}
+ static bool suppress_message_printing(int level) { return false; }
+ 
+ #endif /* CONFIG_PRINTK */
+@@ -2410,6 +2415,23 @@ static inline int can_use_console(void)
+ 	return cpu_online(raw_smp_processor_id()) || have_callable_console();
+ }
+ 
++/*
++ * Does a console that will print this record ask for the records above console_loglevel
++ * too? console_lock held. During another console's exclusive replay, no.
++ */
++static bool all_levels_console(void)
++{
++	struct console *con;
++
++	if (exclusive_console)
++		return exclusive_console->flags & CON_ALL_LEVELS;
++	for_each_console(con) {
++		if ((con->flags & CON_ENABLED) && (con->flags & CON_ALL_LEVELS))
++			return true;
++	}
++	return false;
++}
++
+ /**
+  * console_unlock - unlock the console system
+  *
+@@ -2472,6 +2494,7 @@ again:
+ 	for (;;) {
+ 		size_t ext_len = 0;
+ 		size_t len;
++		bool suppressed;
+ 
+ 		printk_safe_enter_irqsave(flags);
+ 		raw_spin_lock(&logbuf_lock);
+@@ -2484,7 +2507,8 @@ skip:
+ 			console_seq = r.info->seq;
+ 		}
+ 
+-		if (suppress_message_printing(r.info->level)) {
++		suppressed = suppress_message_printing(r.info->level);
++		if (suppressed && !all_levels_console()) {
+ 			/*
+ 			 * Skip record we have buffered and already printed
+ 			 * directly to the console when we received it, and
+@@ -2529,7 +2553,7 @@ skip:
+ 		console_lock_spinning_enable();
+ 
+ 		stop_critical_timings();	/* don't trace print latency */
+-		call_console_drivers(ext_text, ext_len, text, len);
++		call_console_drivers(ext_text, ext_len, text, len, suppressed);
+ 		start_critical_timings();
+ 
+ 		if (console_lock_spinning_disable_and_check()) {
