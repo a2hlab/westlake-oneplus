@@ -1,0 +1,76 @@
+Give every phone its own hdc serial: hdc-serial.sh writes the bootloader serial (ohos.boot.sn, the fastboot
+serial), padded with zeros to 32 lowercase hex digits as the nanhaiplus hdc wrapper requires, over the fixed
+A8HEV4DG4D5DH002083 that every phone on these images shared (two phones on one node could not be told apart; it
+blocked a pool-phone window on r1).
+
+The same script as image v2-r2's board 0007 (evidence oneplus-oh70039/image-v2-r2), which the fleet's phones run
+today (op6-22: bootloader serial 4593cc50 -> hdc target 4593cc50000000000000000000000000), regenerated against this
+series (fajita/cfg/BUILD.gn now also lists westlake.cfg). Script logic unchanged, so no phone's serial changes.
+
+- init.fajita.usb.cfg: syncexec /vendor/etc/hdc-serial.sh right after the fixed write, before the gadget is bound
+  (sys.usb.configfs=1, which lets the UDC bind, is set later in the same boot job)
+- hdc-serial.sh: param ohos.boot.sn; empty or unreadable -> the fixed serial stays; lowercase hex -> padded/cut to
+  32; anything else -> md5 (32 hex); logs "hdc-serial: <serial>" to /dev/kmsg
+- installed to /vendor/etc (chipset image): vendor_b
+
+diff --git a/fajita/cfg/BUILD.gn b/fajita/cfg/BUILD.gn
+index 2720b6f..7bb26e8 100755
+--- a/fajita/cfg/BUILD.gn
++++ b/fajita/cfg/BUILD.gn
+@@ -55,6 +55,13 @@ ohos_prebuilt_etc("logdump.sh") {
+   part_name = "qualcomm_products"
+ }
+ 
++ohos_prebuilt_etc("hdc-serial.sh") {
++  install_enable = true
++  source = "hdc-serial.sh"
++  install_images = [ chipset_base_dir ]
++  part_name = "qualcomm_products"
++}
++
+ ohos_prebuilt_etc("mount-data.sh") {
+   install_enable = true
+   source = "mount-data.sh"
+@@ -98,6 +105,7 @@ group("init_configs") {
+     ":init.insmod.sh",
+     ":logdump.sh",
+     ":mount-data.sh",
++    ":hdc-serial.sh",
+     ":modprobe",
+     ":westlake.cfg",
+   ]
+diff --git a/fajita/cfg/hdc-serial.sh b/fajita/cfg/hdc-serial.sh
+new file mode 100644
+index 0000000..f9cddc0
+--- /dev/null
++++ b/fajita/cfg/hdc-serial.sh
+@@ -0,0 +1,17 @@
++#!/system/bin/sh
++# The hdc serial of this phone. The board config writes one fixed serial, so every phone on these images was the
++# same hdc target. init runs this (syncexec) right after that write, before the gadget is bound: the bootloader
++# serial (ohos.boot.sn, also the fastboot serial) padded with zeros to the 32 lowercase hex digits the nanhaiplus
++# hdc wrapper and tools require (the D600 boards take ohos.boot.sn as well), or its md5 when it is not lowercase hex.
++# Same scheme as image v2-r2 (op6-22: bootloader serial 4593cc50 -> 4593cc50000000000000000000000000).
++PATH=/system/bin:/bin
++f=/config/usb_gadget/g1/strings/0x409/serialnumber
++sn=$(param get ohos.boot.sn 2>/dev/null); sn=${sn%% *}
++case "$sn" in ""|Get) exit 0 ;; esac
++case "$sn" in
++    *[!0-9a-f]*) s=$(printf "%s" "$sn" | md5sum | cut -c1-32) ;;
++    *) s=$(printf "%s00000000000000000000000000000000" "$sn" | cut -c1-32) ;;
++esac
++case "$s" in *[!0-9a-f]*) exit 0 ;; esac
++[ ${#s} -eq 32 ] || exit 0
++echo "$s" > "$f" && echo "hdc-serial: $s" > /dev/kmsg
+diff --git a/fajita/cfg/init.fajita.usb.cfg b/fajita/cfg/init.fajita.usb.cfg
+index aac166c..28f4672 100755
+--- a/fajita/cfg/init.fajita.usb.cfg
++++ b/fajita/cfg/init.fajita.usb.cfg
+@@ -13,6 +13,7 @@
+                 "write /config/usb_gadget/g1/bcdUSB 0x0200",
+                 "mkdir /config/usb_gadget/g1/strings/0x409 0770",
+                 "write /config/usb_gadget/g1/strings/0x409/serialnumber A8HEV4DG4D5DH002083",
++                "syncexec /system/bin/sh /vendor/etc/hdc-serial.sh",
+                 "write /config/usb_gadget/g1/strings/0x409/manufacturer QCOM",
+                 "write /config/usb_gadget/g1/strings/0x409/product \"HDC Device\"",
+                 "mkdir /config/usb_gadget/g1/functions/ffs.hdc",
