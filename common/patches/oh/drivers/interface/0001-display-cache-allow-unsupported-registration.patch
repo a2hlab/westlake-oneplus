@@ -1,0 +1,30 @@
+display: keep NativeBuffer caching when the VDI has no metadata registration
+
+diff --git a/display/composer/cache_manager/layer_cache.cpp b/display/composer/cache_manager/layer_cache.cpp
+index 882904f..9ec7635 100644
+--- a/display/composer/cache_manager/layer_cache.cpp
++++ b/display/composer/cache_manager/layer_cache.cpp
+@@ -110,7 +110,8 @@ void LayerCache::NativeBufferInit(sptr<NativeBuffer>& buffer)
+         return;
+     }
+     int32_t ret = RegisterBuffer(buffer);
+-    if (ret != HDF_SUCCESS) {
++    // CacheManager already owns the NativeBuffer even if the VDI has no metadata registration.
++    if (ret != HDF_SUCCESS && ret != V1_0::DISPLAY_NOT_SUPPORT) {
+         HDF_LOGE("%{public}s: RegisterBuffer failed with %{public}d!", __func__, ret);
+     }
+ }
+@@ -162,11 +163,10 @@ int32_t LayerCache::RegisterBuffer(sptr<NativeBuffer>& buffer)
+         return HDF_FAILURE;
+     }
+     int32_t ret = metaService->RegisterBuffer(buffer);
+-    if (ret != HDF_SUCCESS) {
++    if (ret != HDF_SUCCESS && ret != V1_0::DISPLAY_NOT_SUPPORT) {
+         HDF_LOGE("Register Buffer failed!");
+-        return ret;
+     }
+-    return HDF_SUCCESS;
++    return ret;
+ }
+ 
+ void LayerCache::Dump() const

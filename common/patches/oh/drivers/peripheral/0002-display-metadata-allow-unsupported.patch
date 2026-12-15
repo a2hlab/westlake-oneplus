@@ -1,0 +1,40 @@
+display: propagate optional metadata status without repeating error logs
+
+diff --git a/display/buffer/hdi_service/src/metadata_service.cpp b/display/buffer/hdi_service/src/metadata_service.cpp
+index ac1bed8..1fbc71c 100644
+--- a/display/buffer/hdi_service/src/metadata_service.cpp
++++ b/display/buffer/hdi_service/src/metadata_service.cpp
+@@ -20,6 +20,7 @@
+ #include "hilog/log.h"
+ #include "display_log.h"
+ #include "hdf_trace.h"
++#include "drivers/peripheral/display/interfaces/include/display_type.h"
+
+ #undef LOG_TAG
+ #define LOG_TAG "METADATA_SRV"
+@@ -120,8 +121,10 @@ int32_t MetadataService::RegisterBuffer(const sptr<NativeBuffer>& handle)
+     BufferHandle* buffer = handle->GetBufferHandle();
+     CHECK_NULLPOINTER_RETURN_VALUE(buffer, HDF_FAILURE);
+     int32_t ret = vdiImpl_->RegisterBuffer(*buffer);
+-    DISPLAY_CHK_RETURN(ret != HDF_SUCCESS, ret, DISPLAY_LOGE(" fail"));
+-    return HDF_SUCCESS;
++    if (ret != HDF_SUCCESS && ret != ::DISPLAY_NOT_SUPPORT) {
++        DISPLAY_LOGE(" fail");
++    }
++    return ret;
+ }
+
+ int32_t MetadataService::SetMetadata(const sptr<NativeBuffer>& handle, uint32_t key, const std::vector<uint8_t>& value)
+@@ -133,8 +136,10 @@ int32_t MetadataService::SetMetadata(const sptr<NativeBuffer>& handle, uint32_t
+     BufferHandle* buffer = handle->GetBufferHandle();
+     CHECK_NULLPOINTER_RETURN_VALUE(buffer, HDF_FAILURE);
+     int32_t ret = vdiImpl_->SetMetadata(*buffer, key, value);
+-    DISPLAY_CHK_RETURN(ret != HDF_SUCCESS, ret, DISPLAY_LOGE(" fail"));
+-    return HDF_SUCCESS;
++    if (ret != HDF_SUCCESS && ret != ::DISPLAY_NOT_SUPPORT) {
++        DISPLAY_LOGE(" fail");
++    }
++    return ret;
+ }
+
+ int32_t MetadataService::GetMetadata(const sptr<NativeBuffer>& handle, uint32_t key, std::vector<uint8_t>& value)
