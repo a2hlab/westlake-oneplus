@@ -1,0 +1,56 @@
+diff --git a/sdm845/hardware/display/src/display_device/hdi_layer.h b/sdm845/hardware/display/src/display_device/hdi_layer.h
+--- a/sdm845/hardware/display/src/display_device/hdi_layer.h
++++ b/sdm845/hardware/display/src/display_device/hdi_layer.h
+@@ -170,6 +170,7 @@
+     virtual int32_t SetLayerBuffer(const BufferHandle *buffer, int32_t fence);
+     virtual int32_t SetLayerCompositionType(CompositionType type);
+     virtual int32_t SetLayerBlendType(BlendType type);
++    int32_t SetLayerMaskInfo(MaskInfo maskInfo);
+     virtual int32_t SetLayerVisible(bool visible);
+     virtual HdiLayerBuffer *GetCurrentBuffer()
+     {
+diff --git a/sdm845/hardware/display/src/display_device/hdi_layer.cpp b/sdm845/hardware/display/src/display_device/hdi_layer.cpp
+--- a/sdm845/hardware/display/src/display_device/hdi_layer.cpp
++++ b/sdm845/hardware/display/src/display_device/hdi_layer.cpp
+@@ -16,6 +16,7 @@
+ #include "hdi_layer.h"
+ #include <cerrno>
+ #include <fstream>
++#include <hdf_base.h>
+ #include <libsync.h>
+ #include <securec.h>
+ #include <sstream>
+@@ -178,6 +179,19 @@
+     return DISPLAY_SUCCESS;
+ }
+ 
++int32_t HdiLayer::SetLayerMaskInfo(MaskInfo maskInfo)
++{
++    switch (maskInfo) {
++        case MaskInfo::LAYER_NORAML:
++            // Normal scanout already uses the default plane state.
++            return HDF_SUCCESS;
++        case MaskInfo::LAYER_HBM_SYNC:
++            return HDF_ERR_NOT_SUPPORT;
++        default:
++            return HDF_ERR_INVALID_PARAM;
++    }
++}
++
+ int32_t HdiLayer::SetLayerBlendType(BlendType type)
+ {
+     DISPLAY_LOGD("BlendType type %{public}d", type);
+diff --git a/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp b/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp
+--- a/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp
++++ b/sdm845/hardware/display/src/display_device/display_composer_vdi_impl.cpp
+@@ -342,8 +342,8 @@
+ 
+ int32_t DisplayComposerVdiImpl::SetLayerMaskInfo(uint32_t devId, uint32_t layerId, const MaskInfo maskInfo)
+ {
+-    DISPLAY_LOGE("%s is not supported", __func__);
+-    return HDF_ERR_NOT_SUPPORT;
++    std::lock_guard<std::mutex> lock(mMutex);
++    return HdiSession::GetInstance().CallLayerFunction(devId, layerId, &HdiLayer::SetLayerMaskInfo, maskInfo);
+ }
+ 
+ int32_t DisplayComposerVdiImpl::SetLayerColor(uint32_t devId, uint32_t layerId, const LayerColor& layerColor)
