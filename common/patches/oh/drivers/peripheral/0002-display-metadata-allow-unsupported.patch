@@ -1,60 +1,40 @@
 display: propagate optional metadata status without repeating error logs
 
 diff --git a/display/buffer/hdi_service/src/metadata_service.cpp b/display/buffer/hdi_service/src/metadata_service.cpp
-index ac1bed8..a9f61f8 100644
+index ac1bed8..1fbc71c 100644
 --- a/display/buffer/hdi_service/src/metadata_service.cpp
 +++ b/display/buffer/hdi_service/src/metadata_service.cpp
 @@ -20,6 +20,7 @@
  #include "hilog/log.h"
  #include "display_log.h"
  #include "hdf_trace.h"
-+#include "v1_0/display_composer_type.h"
- 
++#include "drivers/peripheral/display/interfaces/include/display_type.h"
+
  #undef LOG_TAG
  #define LOG_TAG "METADATA_SRV"
-@@ -34,6 +35,7 @@ namespace Display {
- namespace Buffer {
- namespace V1_1 {
- using namespace OHOS::HDI::Base;
-+using OHOS::HDI::Display::Composer::V1_0::DISPLAY_NOT_SUPPORT;
- extern "C" IMetadata *MetadataImplGetInstance(void)
- {
-     return new (std::nothrow) MetadataService();
-@@ -120,8 +122,10 @@ int32_t MetadataService::RegisterBuffer(const sptr<NativeBuffer>& handle)
+@@ -120,8 +121,10 @@ int32_t MetadataService::RegisterBuffer(const sptr<NativeBuffer>& handle)
      BufferHandle* buffer = handle->GetBufferHandle();
      CHECK_NULLPOINTER_RETURN_VALUE(buffer, HDF_FAILURE);
      int32_t ret = vdiImpl_->RegisterBuffer(*buffer);
 -    DISPLAY_CHK_RETURN(ret != HDF_SUCCESS, ret, DISPLAY_LOGE(" fail"));
 -    return HDF_SUCCESS;
-+    if (ret != HDF_SUCCESS && ret != DISPLAY_NOT_SUPPORT) {
++    if (ret != HDF_SUCCESS && ret != ::DISPLAY_NOT_SUPPORT) {
 +        DISPLAY_LOGE(" fail");
 +    }
 +    return ret;
  }
- 
+
  int32_t MetadataService::SetMetadata(const sptr<NativeBuffer>& handle, uint32_t key, const std::vector<uint8_t>& value)
-@@ -133,8 +137,10 @@ int32_t MetadataService::SetMetadata(const sptr<NativeBuffer>& handle, uint32_t
+@@ -133,8 +136,10 @@ int32_t MetadataService::SetMetadata(const sptr<NativeBuffer>& handle, uint32_t
      BufferHandle* buffer = handle->GetBufferHandle();
      CHECK_NULLPOINTER_RETURN_VALUE(buffer, HDF_FAILURE);
      int32_t ret = vdiImpl_->SetMetadata(*buffer, key, value);
 -    DISPLAY_CHK_RETURN(ret != HDF_SUCCESS, ret, DISPLAY_LOGE(" fail"));
 -    return HDF_SUCCESS;
-+    if (ret != HDF_SUCCESS && ret != DISPLAY_NOT_SUPPORT) {
++    if (ret != HDF_SUCCESS && ret != ::DISPLAY_NOT_SUPPORT) {
 +        DISPLAY_LOGE(" fail");
 +    }
 +    return ret;
  }
- 
+
  int32_t MetadataService::GetMetadata(const sptr<NativeBuffer>& handle, uint32_t key, std::vector<uint8_t>& value)
-diff --git a/display/buffer/hdi_service/BUILD.gn b/display/buffer/hdi_service/BUILD.gn
-index 0fc9b3b..28149e2 100644
---- a/display/buffer/hdi_service/BUILD.gn
-+++ b/display/buffer/hdi_service/BUILD.gn
-@@ -241,6 +241,7 @@ ohos_shared_library("libmetadata_service_1.1") {
- 
-   external_deps = [
-     "c_utils:utils",
-+    "drivers_interface_display:display_composer_idl_headers",
-     "drivers_interface_display:libdisplay_buffer_stub_1.0",
-     "drivers_interface_display:libdisplay_buffer_stub_1.1",
-     "drivers_interface_display:libdisplay_buffer_stub_1.2",
