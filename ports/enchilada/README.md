@@ -140,9 +140,10 @@ Known limitations:
   the modem (`1e40000.ipa`) wakes the kernel every few seconds and OH suspends it again. `init.fajita.cfg` takes the
   kernel wake lock `no_suspend` at boot, which OH's suspend loop (power_host) waits on. With board patch 0011
   (oh-7.0.0.39-drivers line, only after its device proof) the one-shot `suspend_gate` releases it at boot completed,
-  but only when the pmi8998 charger and its wakeup source (kernel 0012 + 0014, boot image r1e or later) are present
-  and, if plugged, held: a plugged phone then stays awake on the charger's source and an unplugged one may suspend.
-  On an older kernel the lock stays (fail-safe). The decision is in dmesg (`suspend-gate:`). On any image,
+  but only on a plugged boot with the pmi8998 charger's wakeup source (kernel 0012 + 0014, boot image r1e or later)
+  held: the phone then stays awake on the charger's source while plugged and may suspend once unplugged. An unplugged
+  boot, an older kernel, or a Westlake/unified-r1 phone (unless `persist.oh.drv.suspend_gate.allow_westlake` is `true`)
+  keeps the lock (fail-safe). The decision is in dmesg (`suspend-gate:`). On any image,
   `hdc shell "echo no_suspend > /sys/power/wake_lock"` takes the lock by hand. OH's suspend on screen timeout stays
   off (vendor patch).
 
