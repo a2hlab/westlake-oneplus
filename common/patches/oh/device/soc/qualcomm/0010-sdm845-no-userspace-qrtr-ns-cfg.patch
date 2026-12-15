@@ -4,11 +4,12 @@ sdm845: stop installing qrtr-ns.cfg; on kernel 5.10 the QRTR name service is in 
 so init failed it on every boot ("ServiceStart pathArgs invalid ... qrtr-ns", then "ServiceStart invalid", op6-22
 r1c dmesg 12.18 s / 12.25 s; the same on unified-r1).
 
-Pointing the cfg at /vendor/bin/qrtr-ns would be worse than the failure: kernel 5.10 builds the name service into
-qrtr.ko (net/qrtr/Makefile: qrtr-y := af_qrtr.o ns.o; ns.c binds QRTR_PORT_CTRL at qrtr_ns_init), and qrtr.ko is in
-modules.load. The userspace qrtr-ns binds the same control port (src/ns.c:766-776, exits on a failed bind), so it would
-exit at once and init would restart it in a loop. Everything that works today (rmtfs, tqftpserv, pd-mapper, the GNSS
-client, the V3 RIL lookups) already talks to the in-kernel service.
+Pointing the cfg at /vendor/bin/qrtr-ns would only add an idle process: kernel 5.10 builds the name service into
+qrtr.ko (net/qrtr/Makefile: qrtr-y := af_qrtr.o ns.o; qrtr_proto_init -> qrtr_ns_init binds QRTR_PORT_CTRL at module
+load), and qrtr.ko is in modules.load (AF_QIPCRTR registered at 6.17 s on op6-22, qrtr-ns would start at 12.18 s). The
+userspace qrtr-ns binds the same control port, gets EADDRINUSE (af_qrtr.c xa_insert on port 0) and "goes dormant"
+(src/ns.c:769-774, go_dormant: close the socket and sleep forever). Everything that works today (rmtfs, tqftpserv,
+pd-mapper, the GNSS client, the V3 RIL lookups) already talks to the in-kernel service.
 
 So the cfg is dropped from qrtr_targets; the qrtr-ns binary (/vendor/bin) and libqrtr stay.
 
