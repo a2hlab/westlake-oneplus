@@ -1,0 +1,58 @@
+diff --git a/frameworks/common/BUILD.gn b/frameworks/common/BUILD.gn
+--- a/frameworks/common/BUILD.gn
++++ b/frameworks/common/BUILD.gn
+@@ -21,7 +21,10 @@
+ 
+ action("permission_definition_check") {
+   script = "permission_check.py"
+-  args = [
++  outputs = [ "$target_out_dir/permission_definition_check.checked.stamp" ]
++  args = [
++    "--stamp",
++    rebase_path(outputs[0], root_build_dir),
+     "--source-root-dir",
+     rebase_path("//", root_build_dir),
+     "--input-full-permissions",
+@@ -30,7 +33,6 @@
+   ]
+   inputs = [ rebase_path("${access_token_path}") +
+              "/services/accesstokenmanager/permission_definitions.json" ]
+-  outputs = [ "$target_out_dir/permission_definition_check.stamp" ]
+ }
+ 
+ action("permission_definition_parse") {
+diff --git a/frameworks/common/permission_check.py b/frameworks/common/permission_check.py
+--- a/frameworks/common/permission_check.py
++++ b/frameworks/common/permission_check.py
+@@ -20,6 +20,7 @@
+ import json
+ import argparse
+ import os
++from pathlib import Path
+ 
+ 
+ REQUIRED_ATTRS = [
+@@ -125,6 +126,7 @@
+     parser = argparse.ArgumentParser()
+     parser.add_argument('--source-root-dir', help='build root dir', required=True)
+     parser.add_argument('--input-full-permissions', help='json file for permission definition', required=True)
++    parser.add_argument('--stamp', help='Output stamp written after the check completes')
+     return parser.parse_args()
+ 
+ 
+@@ -135,7 +137,9 @@
+     module_json_map = parse_module_json(module_json_path)
+     if not module_json_map:
+         print("Not found {}, no need to check consistency.".format(module_json_path))
+-        exit(0)
+-    full_permissions_map = parse_definition_json(input_args.input_full_permissions)
+-    check_maps(module_json_map, full_permissions_map)
+-    print("Check permission consistency pass!")
+\ No newline at end of file
++    else:
++        full_permissions_map = parse_definition_json(input_args.input_full_permissions)
++        check_maps(module_json_map, full_permissions_map)
++        print("Check permission consistency pass!")
++    if input_args.stamp:
++        Path(input_args.stamp).touch()
+\ No newline at end of file
