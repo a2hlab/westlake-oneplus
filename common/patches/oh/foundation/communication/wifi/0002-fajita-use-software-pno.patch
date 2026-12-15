@@ -1,0 +1,30 @@
+diff --git a/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/BUILD.gn b/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/BUILD.gn
+--- a/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/BUILD.gn
++++ b/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/BUILD.gn
+@@ -113,6 +113,9 @@
+     ]
+ 
+     defines = [ "STA_INSTANCE_MAX_NUM=$wifi_feature_with_sta_num" ]
++    if (product_name == "fajita") {
++      defines += [ "FAJITA_SOFTWARE_PNO" ]
++    }
+     if (wifi_feature_with_local_security_detect) {
+       defines += [ "WIFI_LOCAL_SECURITY_DETECT_ENABLE" ]
+     }
+diff --git a/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/scan_state_machine.cpp b/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/scan_state_machine.cpp
+--- a/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/scan_state_machine.cpp
++++ b/wifi/services/wifi_standard/wifi_framework/wifi_manage/wifi_scan/scan_state_machine.cpp
+@@ -123,8 +123,12 @@
+ {
+     WIFI_LOGI("Enter InitScanStateMachine.\n");
+ 
+-    /* init supportHwPnoFlag value */
++#ifdef FAJITA_SOFTWARE_PNO
++    // The port ath10k driver lacks runtime scheduled-scan start/stop callbacks.
++    supportHwPnoFlag = false;
++#else
+     supportHwPnoFlag = WifiSettings::GetInstance().GetSupportHwPnoFlag(m_instId);
++#endif
+ 
+     if (!InitialStateMachine("ScanStateMachine")) {
+         WIFI_LOGE("Initial StateMachine failed.\n");
