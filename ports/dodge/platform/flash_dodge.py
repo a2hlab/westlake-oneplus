@@ -147,10 +147,12 @@ def build_super_plan(serial: str, paths: dict[str, Path]) -> list[tuple[list[str
 def build_boot_plan(serial: str, paths: dict[str, Path], ram_boot: bool) -> list[list[str]]:
     if ram_boot:
         return [
+            fastboot_cmd(serial, "set_active", "b"),
             fastboot_cmd(serial, "flash", "init_boot_b", str(paths["init_boot-oh7-dodge.img"])),
             fastboot_cmd(serial, "boot", str(paths["boot-oh7-dodge.img"])),
         ]
     return [
+        fastboot_cmd(serial, "set_active", "b"),
         fastboot_cmd(serial, "flash", "boot_b", str(paths["boot-oh7-dodge.img"])),
         fastboot_cmd(serial, "flash", "init_boot_b", str(paths["init_boot-oh7-dodge.img"])),
         fastboot_cmd(serial, "reboot"),

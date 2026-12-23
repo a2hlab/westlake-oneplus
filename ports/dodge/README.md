@@ -11,12 +11,12 @@ All commands below assume you run them from `ports/dodge/`.
 | Kernel (GKI `6.6.118-android15-8`) | **Working** | [`kernel/0001-ohos-ipc-and-logging-6.6.patch`](kernel/0001-ohos-ipc-and-logging-6.6.patch) preserves **0/9,098 KMI symbol diffs** against exact Google CI build `15863337` (`android15-6.6-2026-01_r37`); all 600 stock Android modules load cleanly, exposing `/dev/access_token_id`, `/dev/bbox`, and `/dev/binderfs/*`. |
 | First-stage boot (`boot_b` + `init_boot_b`) | **Working** | [`platform/dodge-init.c`](platform/dodge-init.c) loads `vendor_boot` `/lib/modules/modules.load.recovery` (505 modules) **with `/proc/cmdline` `<mod>.<param>=<val>` forwarding** to `finit_module()`, parses multi-extent LP v10.2 `super` metadata (slot B), maps 7 Device-Mapper volumes (`ohroot`, `ohvendor`, `ohdata`, `android_vendor`, `android_odm`, `android_system_dlkm`, `android_vendor_dlkm`), switches `a600000.ssusb` to `peripheral`, and execs `/bin/init_early`. |
 | USB & root `hdc` | **Working** | Enumerates on `a600000.dwc3` in ~17 s; permanent wake-lock & `/sys/power/state` read-only guard in [`platform/vendor/dodge-bridge.sh`](platform/vendor/dodge-bridge.sh) keeps USB/HDC stable indefinitely. |
-| Display (BOE X2 LTPO OLED) | **Working** | Real `qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd` active at **1440×3168 @ 120 Hz** (hardware VSync locked at `8.24 ms`, backlight via `panel0-backlight`, `71 mm × 158 mm`). Uses [`0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch) and [`0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch). |
+| Display (BOE X2 LTPO OLED) | **Working** | Real `qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd` active at **1440×3168 @ 120 Hz** (hardware VSync locked at `8.24 ms`, backlight via `panel0-backlight`, `71 mm × 158 mm`). Uses [`0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch), [`0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch), and [`0011-dodge-sde-spr-init.patch`](platform/0011-dodge-sde-spr-init.patch) (pins DSPP-capable `crtc-0` and programs SM8750 `SDE_SPR_INIT_CFG_V2` for 4:2:2 Pentile AP-SPR natural color output). |
 | OpenHarmony 7.0 Desktop & Apps | **Working** | `render_service`, `composer_host`, `allocator_host`, `foundation`, `accountmgr` (user 100 active), `com.ohos.sceneboard` lock screen + home screen, and native OpenHarmony HAPs run hardware-accelerated at 1440×3168 via **Mesa Zink + Turnip Adreno 830 (`msm_kgsl.ko`)**. |
 | Touchscreen (Synaptics S3910) | **Working** | Probed on `spi0.0` (`touchpanel`, `23040×50688`), auto-started by `dodge_bridge.cfg` via [`platform/dodge-touchd.c`](platform/dodge-touchd.c) over `/dev/uinput` (`deviceType: 17`) without rebuilding out-of-tree OPLUS touch modules. |
 | GPU acceleration (Adreno 830) | **Working** | `msm_kgsl.ko` auto-loaded in `dodge-mounts.sh` (`/dev/kgsl-3d0`, `Adreno830v2`), paired with standalone upstream Mesa `main` Turnip A8xx KGSL ([`platform/build-turnip-a8xx.sh`](platform/build-turnip-a8xx.sh), Vulkan 1.4.370) plugged into Mesa 25.0.7 Zink (`OpenGL ES 3.2`). Verified 100/100 1440×3168 window frames PASS (`0.22 ms` draw, `0.13 ms` swap, `4.29 ms` GPU fence, 0 KGSL faults). |
 | Thermal / CPU Governor | **Working** | `dodge-mounts.sh` switches `cpufreq` from bootloader `performance` default to `schedutil`, keeping temperatures low under desktop and app load. |
-| Wi-Fi / Audio / RTC | **Planned** | `audio_server` and `wifi_manager_service` are stopped by `dodge-bridge.sh` until `cnss2`/WLAN and ADSP audio are bridged. |
+| Wi-Fi / Audio / RTC | **Planned** | `wifi_manager_service` / `wifi_hal_service` configs are stripped by `adapt_images.py` (preventing on-demand crash loops and Settings/SceneBoard `GetSystemAbility(1120)` freezes) and `audio_server` is stopped by `dodge-bridge.sh` until `cnss2`/WLAN and ADSP audio are bridged. |
 
 ## Key differences from OnePlus Nord N30 (`ports/larry`)
 
@@ -24,10 +24,12 @@ All commands below assume you run them from `ports/dodge/`.
 2. **Kernel module parameter forwarding from `/proc/cmdline`:** Linux `finit_module()` does not automatically apply `/proc/cmdline` `<module>.<param>=<val>` tokens to out-of-tree `.ko` modules. `dodge-init.c` implements Android `libmodprobe`-style matching so `msm_drm.ko` receives ABL's `dsi_display0=qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd:...` (instead of falling back to a 1080×2400 dummy panel) and `oplus_bsp_tp_custom.ko` receives `synaptics-s3910`.
 3. **Multi-extent `super` volumes & mixed filesystems:** Slot B logical partitions span up to 30 linear extents with EROFS (`vendor_b`, `odm_b`, `system_dlkm_b`) and ext4 (`vendor_dlkm_b`, `ohroot_b`, `ohvendor_b`, `ohdata_b`). `dodge-init.c` builds multi-target `dm-linear` tables directly via `/dev/mapper/control`.
 4. **SM8750 USB peripheral switch:** `/sys/class/udc/a600000.dwc3` only registers after writing `"peripheral"` to `/sys/bus/platform/devices/a600000.ssusb/mode`.
-5. **SM8750 `msm_drm` multi-connector & `GbmMmap` quirks:**
+5. **SM8750 `msm_drm` multi-connector, `GbmMmap`, and Pentile AP-SPR quirks:**
    - `msm_drm` exposes `DP-1`, `DSI-1`, `Virtual-1`, and `Virtual-2`. [`platform/0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch) filters `DrmDevice::FindAllConnector` to connected `DRM_MODE_CONNECTOR_DSI` so `DSI-1` owns `displayId=0` and CRTC pipe 0, and adds a monotonic 60 Hz fallback when `drmWaitVBlank` fails during CMD-mode idle.
    - On SM8750 Linux 6.6 `msm_drm`, direct `mmap()` on a dumb-buffer `prime_fd` returns `EINVAL`. [`platform/0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch) falls back in `GbmMmap()` to `drmPrimeFDToHandle()` → `DRM_IOCTL_MODE_MAP_DUMB` → `mmap()` → `DRM_IOCTL_GEM_CLOSE` on `/dev/dri/renderD128`.
+   - BOE X2 (`AA569_P_3_A0019`) is a 4:2:2 Pentile AP-SPR panel (`qcom,spr-pack-type = "pentile"`, `qcom,src-chroma-format = 1`), and only `crtc-0` exposes Qualcomm DSPP/SPR properties (`SDE_SPR_INIT_CFG_V2`). Without programming SPR, colors shift heavily toward magenta/green. [`platform/0011-dodge-sde-spr-init.patch`](platform/0011-dodge-sde-spr-init.patch) pins `DrmDevice::FindAllCrtc` to SPR-capable CRTCs and commits the 304-byte `SDE_SPR_INIT_CFG_V2` blob (`2DAvg`, `YYGM`, `PhaseInc=8`, `PhaseRepeat=2`, PBA enabled) so `msm_drm` programs DSPP0 (`0x6a400`) and DSPP1 (`0x6b400`) on boot and across idle power collapse.
 6. **Synaptics S3910 zero-range input axes:** Stock `touchpanel` reports `[0..0]` for `ABS_PRESSURE`, `ABS_MT_WIDTH_MAJOR`, `ABS_MT_TOOL_TYPE`, and `ABS_MT_PRESSURE`, causing libinput to skip it. [`platform/dodge-touchd.c`](platform/dodge-touchd.c) grabs `touchpanel` and re-emits clean protocol-B multitouch events through `/dev/uinput` (and forwards `notify_panel_blank=1` on DPMS resume). An out-of-tree kernel source patch is also included at [`kernel/0002-synaptics-tcm-axis-ranges.patch`](kernel/0002-synaptics-tcm-axis-ranges.patch).
+7. **Boot-time service hardening & A/B slot retry counter:** `adapt_images.py` strips `wifi_standard.cfg`, `wifi_hal_service.cfg`, and `wifi_manager_service.json` so `com.ohos.settings` opens in `<1 s` instead of freezing on `GetSystemAbility(1120)`. `dodge-bridge.sh` runs `post_boot_setup` synchronously after settling past 40 s to apply OLED brightness/awake timeout and recover `StorageDaemon` (`SA 5002`) / `OsAccount 100` verification if `post-fs` `storage_daemon` races ahead of `samgr`. Because OpenHarmony does not invoke Android `bootctl`, ABL decrements `slot-retry-count:b` on every reboot; run `fastboot set_active b` (included in `flash_dodge.py --phase boot`) to refresh it back to `7`.
 
 ## Layout
 
@@ -54,6 +56,7 @@ ports/dodge/
     rebuild_display_libs.py       Rebuilds patched libdisplay_composer_vendor.z.so & libdisplay_buffer_vendor.z.so
     0009-dodge-dsi-primary-connector.patch
     0010-dodge-gbm-mmap-dumb-fallback.patch
+    0011-dodge-sde-spr-init.patch
     adapt_images.py               Adapts fajita system.img & vendor.img for dodge
     super_plan.py                 Offline super partition space planner
     flash_dodge.py                Guarded fastboot/fastbootd flasher (never touches protected partitions)
@@ -77,6 +80,7 @@ ports/dodge/
      --patches-dir ../larry/platform \
      --extra-patch platform/0009-dodge-dsi-primary-connector.patch \
      --extra-patch platform/0010-dodge-gbm-mmap-dumb-fallback.patch \
+     --extra-patch platform/0011-dodge-sde-spr-init.patch \
      --out ./out/display-libs
    ```
 5. **Build first-stage `init-dodge` and `dodge-touchd`** (requires OpenHarmony native Clang SDK):

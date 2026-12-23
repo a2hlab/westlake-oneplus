@@ -315,6 +315,23 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         self.assertIn("DRM_IOCTL_MODE_MAP_DUMB", p10)
         self.assertIn("DRM_IOCTL_GEM_CLOSE", p10)
 
+        p11 = (ROOT / "platform/0011-dodge-sde-spr-init.patch").read_text()
+        self.assertIn("SDE_SPR_INIT_CFG_V2", p11)
+        self.assertIn("sizeof(DrmMsmSprInitCfgV2) == 304", p11)
+        self.assertIn("MarkSprDirty", p11)
+
+        for wifi_cfg in (
+            "/system/etc/init/wifi_standard.cfg",
+            "/system/etc/init/wifi_hal_service.cfg",
+            "/system/profile/wifi_manager_service.json",
+        ):
+            self.assertIn(wifi_cfg, adapt_images.FAJITA_MODEM_CFGS)
+
+        bridge = (ROOT / "platform/vendor/dodge-bridge.sh").read_text()
+        self.assertIn("StorageDaemon", bridge)
+        self.assertIn("acm switch -i 100", bridge)
+        self.assertIn("power-shell display -s 180", bridge)
+
         touchd = (ROOT / "platform/dodge-touchd.c").read_text()
         self.assertIn("dodge-touchscreen", touchd)
         self.assertIn("notify_panel_blank", touchd)

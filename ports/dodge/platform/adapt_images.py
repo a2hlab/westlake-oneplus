@@ -30,6 +30,11 @@ FAJITA_MODEM_CFGS = (
     "/system/etc/init/pd-mapper.cfg",
     "/system/etc/init/tqftpserv.cfg",
     "/system/etc/init/qrtr-ns.cfg",
+    # Disable wifi_manager_service on-demand SA until SM8750 cnss2 WLAN is brought up;
+    # otherwise it SIGSEGVs on launch and blocks Settings/SceneBoard GetSystemAbility(1120).
+    "/system/etc/init/wifi_standard.cfg",
+    "/system/etc/init/wifi_hal_service.cfg",
+    "/system/profile/wifi_manager_service.json",
 )
 
 FAJITA_VENDOR_REMOVE = (

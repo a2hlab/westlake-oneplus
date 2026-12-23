@@ -47,32 +47,43 @@ no_wifi() {
     service_control stop wifi_manager_service > /dev/null 2>&1 || true
 }
 
-keep_awake() {
-    # Re-assert device node permissions and /sys/power/state lock after init jobs,
-    # then wait for power_manager SA so performance mode, awake timeout, and OLED
-    # brightness stick instead of firing before samgr brings up power_manager.
-    for _ in 1 2 3 4 5; do
-        sleep 5
-        lock_suspend
-        [ -c /dev/kgsl-3d0 ] && chmod 0666 /dev/kgsl-3d0 2> /dev/null || true
-        [ -c /dev/dma_heap/system ] && chmod 0666 /dev/dma_heap/system 2> /dev/null || true
-        [ -c /dev/dma_heap/qcom,system ] && chmod 0666 /dev/dma_heap/qcom,system 2> /dev/null || true
-    done
+post_boot_setup() {
+    # Wait for power_manager SA so performance mode, OLED brightness, and screen
+    # timeout stick (runs synchronously so init does not reap it on script exit).
     n=0
-    while [ "$n" -lt 40 ]; do
+    while [ "$n" -lt 30 ]; do
         if power-shell setmode 602 2> /dev/null | grep -q "Success"; then
             break
         fi
         n=$((n + 1))
-        sleep 3
+        sleep 2
     done
     power-shell display -s 180 > /dev/null 2>&1 || true
     power-shell timeout -o 600000 > /dev/null 2>&1 || true
+
+    # Guard against post-fs storage_daemon racing ahead of samgr on fast boots:
+    # if SA 5002 (StorageDaemon) failed to register, accountmgr leaves user 100
+    # unverified (Verified: false) and AMS blocks third-party el2 apps.
+    if acm dump -a 2> /dev/null | grep -q "Verified: false"; then
+        if ! hidumper -ls 2> /dev/null | grep -q "StorageDaemon"; then
+            service_control stop storage_daemon > /dev/null 2>&1 || true
+            sleep 1
+            service_control start storage_daemon > /dev/null 2>&1 || true
+            sleep 1
+        fi
+        acm switch -i 100 > /dev/null 2>&1 || true
+        log "recovered StorageDaemon SA and verified user 100"
+    fi
 }
 
 settled() {
+    # Re-assert wake-lock and GPU/DMA-heap permissions until boot settles past 40 s.
     while [ "$(cut -d. -f1 /proc/uptime)" -lt 40 ]; do
-        sleep 1
+        lock_suspend
+        [ -c /dev/kgsl-3d0 ] && chmod 0666 /dev/kgsl-3d0 2> /dev/null || true
+        [ -c /dev/dma_heap/system ] && chmod 0666 /dev/dma_heap/system 2> /dev/null || true
+        [ -c /dev/dma_heap/qcom,system ] && chmod 0666 /dev/dma_heap/qcom,system 2> /dev/null || true
+        sleep 2
     done
     rm -f "$MARK"
     sync
@@ -103,6 +114,6 @@ fi
 if [ ! -d /sys/class/net/wlan0 ]; then
     no_wifi &
 fi
-keep_awake &
 
 settled
+post_boot_setup
