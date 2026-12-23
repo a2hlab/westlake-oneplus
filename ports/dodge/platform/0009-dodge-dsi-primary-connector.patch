@@ -1,0 +1,46 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
+@@ -194,6 +194,11 @@ void DrmDevice::FindAllConnector(const drmModeResPtr &res)
+             DISPLAY_LOGE("can not get connector mode %{public}d", i);
+             continue;
+         }
++        if (connector->connector_type != DRM_MODE_CONNECTOR_DSI ||
++            connector->connection != DRM_MODE_CONNECTED) {
++            drmModeFreeConnector(connector);
++            continue;
++        }
+         std::shared_ptr<DrmConnector> drmConnector = std::make_shared<DrmConnector>(*connector, mDrmFd);
+         ret = drmConnector->Init(*this);
+         drmModeFreeConnector(connector);
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_vsync_worker.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_vsync_worker.cpp
+@@ -15,6 +15,8 @@
+ 
+ #include "drm_vsync_worker.h"
+ #include <chrono>
++#include <time.h>
++#include <unistd.h>
+ #include "display_log.h"
+ #include "drm_device.h"
+ 
+@@ -83,8 +85,18 @@ uint64_t DrmVsyncWorker::WaitNextVBlank(unsigned int &sq)
+             }
+     };
+     int ret = drmWaitVBlank(mDrmFd, &vblank);
+-    DISPLAY_CHK_RETURN((ret < 0), 0,
+-        DISPLAY_LOGE("wait vblank failed ret :　%{public}d　errno %{public}d", ret, errno));
++    if (ret < 0) {
++        static uint32_t errCount = 0;
++        if ((errCount++ % 300) == 0) {
++            DISPLAY_LOGE("wait vblank failed ret : %{public}d errno %{public}d (count=%{public}u)",
++                         ret, errno, errCount);
++        }
++        usleep(16666);
++        struct timespec ts = {};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        sq = errCount;
++        return static_cast<uint64_t>(ts.tv_sec) * SEC_TO_NSEC + static_cast<uint64_t>(ts.tv_nsec);
++    }
+     sq = vblank.reply.sequence;
+     return (uint64_t)(vblank.reply.tval_sec * SEC_TO_NSEC + vblank.reply.tval_usec * USEC_TO_NSEC);
+ }

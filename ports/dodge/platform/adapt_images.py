@@ -1,0 +1,430 @@
+#!/usr/bin/env python3
+"""Adapt OpenHarmony 7.0 (out/fajita) system.img and vendor.img for OnePlus 13 (dodge).
+
+Requires Linux e2fsprogs (debugfs, e2fsck, e2label, mke2fs) on PATH.
+Run on the Linux build server after 05-build-oh.sh completes:
+
+  python3 platform/adapt_images.py \
+      --oh-package ~/oh70/src/out/fajita/packages/phone \
+      --out ~/dodge-build/images \
+      [--composer-so path/to/libdisplay_composer_vendor.z.so] \
+      [--buffer-so path/to/libdisplay_buffer_vendor.z.so] \
+      [--make-data-img]
+"""
+import argparse
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+VENDOR_SRC = HERE / "vendor"
+
+FAJITA_MODEM_CFGS = (
+    "/system/etc/init/rmtfs.cfg",
+    "/system/etc/init/pd-mapper.cfg",
+    "/system/etc/init/tqftpserv.cfg",
+    "/system/etc/init/qrtr-ns.cfg",
+)
+
+FAJITA_VENDOR_REMOVE = (
+    "init.fajita.cfg",
+    "init.fajita.sh",
+    "init.fajita.usb.cfg",
+    "init.insmod.sh",
+    "fstab.fajita",
+    "mount-data.sh",
+    "logdump.sh",
+    "param/product_fajita.para",
+    "param/hardware_fajita.para",
+    "init/hdf_devhost.cfg",
+    "init/bt_sock_service.cfg",
+    "init/intelligent_voice_engine.cfg",
+    "init/qpower_sa.cfg",
+    "init/timekeep_sa.cfg",
+)
+
+REQUIRED_HDI_HOSTS = {
+    "composer_host",
+    "allocator_host",
+    "input_user_host",
+    "pin_auth_host",
+    "user_auth_host",
+    "power_host",
+}
+
+ANDROID_MOUNT_DIRS = (
+    "android",
+    "android/vendor",
+    "android/odm",
+    "android/system_dlkm",
+    "android/vendor_dlkm",
+    "android/firmware",
+)
+
+DEVMODE_PARA_PATH = "/system/etc/param/hdc.para"
+DEVMODE_LINE = b"const.security.developermode.state=true\n"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(4 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def run_debugfs(img: Path, command: str) -> str:
+    p = subprocess.run(["debugfs", "-R", command, str(img)], capture_output=True, text=True)
+    return p.stdout + p.stderr
+
+
+def run_debugfs_bytes(img: Path, command: str) -> bytes:
+    return subprocess.check_output(["debugfs", "-R", command, str(img)], stderr=subprocess.DEVNULL)
+
+
+def run_debugfs_batch(img: Path, commands: list[str], work: Path) -> None:
+    batch = work / "debugfs.batch"
+    batch.write_text("\n".join(commands) + "\n")
+    p = subprocess.run(["debugfs", "-w", "-f", str(batch), str(img)], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"debugfs failed ({p.returncode}): {p.stderr}")
+    errors = [
+        line
+        for line in (p.stdout + "\n" + p.stderr).splitlines()
+        if line
+        and not line.startswith("debugfs ")
+        and not line.startswith("debugfs:")
+        and "Allocated inode" not in line
+    ]
+    if errors:
+        raise RuntimeError("debugfs errors: " + "; ".join(errors[:10]))
+
+
+def build_devmode_hdc_para(original: bytes) -> bytes:
+    """Rewrite /system/etc/param/hdc.para to the exact original byte length."""
+    params = [
+        line for line in original.split(b"\n") if line.strip() and not line.lstrip().startswith(b"#")
+    ]
+    if not params:
+        raise ValueError("unexpected empty hdc.para")
+    if any(b"developermode" in line for line in params):
+        raise ValueError("hdc.para already declares developermode")
+    header = (
+        b"# hdc parameters. OnePlus 13 (dodge): GKI 6.6 has no /proc/dsmm/developer,\n"
+        b"# so declare developer mode here for early USB hdcd bring-up.\n"
+    )
+    body = header + DEVMODE_LINE + b"\n".join(params) + b"\n"
+    pad = len(original) - len(body)
+    if pad < 0:
+        raise ValueError(f"new hdc.para ({len(body)}B) exceeds original ({len(original)}B)")
+    while pad:
+        n = min(pad, 64)
+        body += b"\n" if n == 1 else (b"#" * (n - 1) + b"\n")
+        pad -= n
+    assert len(body) == len(original)
+    return body
+
+
+def build_dodge_init_cfg() -> str:
+    # Note: OpenHarmony init automatically imports /vendor/etc/init/*.cfg, so
+    # do NOT list dodge_bridge.cfg in import here or pre-init runs twice.
+    cfg = {
+        "import": [
+            "/vendor/etc/init.dodge.usb.cfg",
+        ],
+        "jobs": [
+            {
+                "name": "pre-init",
+                "cmds": [
+                    "export LIBGL_ALWAYS_SOFTWARE 1",
+                    "export GALLIUM_DRIVER softpipe",
+                    "export MESA_LOADER_DRIVER_OVERRIDE kms_swrast",
+                ],
+            },
+            {
+                "name": "init",
+                "cmds": [
+                    "chown root composer_host /sys/class/backlight/panel0-backlight/brightness",
+                    "chmod 0664 /sys/class/backlight/panel0-backlight/brightness",
+                    "chmod 0666 /dev/dma_heap/system",
+                    "chmod 0666 /dev/dma_heap/qcom,system",
+                ],
+            },
+        ],
+    }
+    return json.dumps(cfg, indent=2) + "\n"
+
+
+def build_dodge_usb_cfg(fajita_usb_text: str) -> str:
+    # OnePlus 13 (SM8750) shares the exact a600000.dwc3 UDC name with fajita.
+    usb = fajita_usb_text.replace("A8HEV4DG4D5DH002083", "${ohos.boot.sn}")
+    json.loads(usb)  # Validate JSON syntax
+    return usb
+
+
+def build_dodge_product_para() -> str:
+    return (
+        "const.product.brand=OnePlus\n"
+        "const.build.product=dodge\n"
+        "const.product.model=CPH2653\n"
+        "const.product.name=OnePlus 13\n"
+        "const.product.manufacturer=OnePlus\n"
+        "const.distributed_file_property.enabled=false\n"
+    )
+
+
+def build_dodge_hardware_para() -> str:
+    return "const.product.hardwareversion=CPH2653\n"
+
+
+def build_dodge_fstab() -> str:
+    return "/dev/block/mapper/ohdata /data ext4 nosuid,nodev,noatime wait\n"
+
+
+def filter_hdf_devhost(fajita_hdf_text: str) -> str:
+    hosts = json.loads(fajita_hdf_text)
+    hosts["services"] = [s for s in hosts["services"] if s["name"] in REQUIRED_HDI_HOSTS]
+    found = {s["name"] for s in hosts["services"]}
+    missing = REQUIRED_HDI_HOSTS - found
+    if missing:
+        raise ValueError(f"missing required HDI hosts: {', '.join(sorted(missing))}")
+    return json.dumps(hosts, indent=2) + "\n"
+
+
+def adapt_system_image(src_system: Path, out_system: Path) -> None:
+    out_system.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_system.parent) as td:
+        work = Path(td)
+        img = work / "system-dodge.img"
+        shutil.copyfile(src_system, img)
+
+        rm_cmds = []
+        for cfg in FAJITA_MODEM_CFGS:
+            st = run_debugfs(img, f"stat {cfg}")
+            if "Type: regular" in st:
+                rm_cmds.append(f"rm {cfg}")
+        if rm_cmds:
+            run_debugfs_batch(img, rm_cmds, work)
+
+        # In-place 1-block devmode patch preserving SELinux extended attributes.
+        orig_para = run_debugfs_bytes(img, f"cat {DEVMODE_PARA_PATH}")
+        orig_ea = run_debugfs_bytes(img, f"ea_list {DEVMODE_PARA_PATH}")
+        stats = run_debugfs_bytes(img, "stats")
+        if b"Block size:               4096" not in stats:
+            raise RuntimeError("expected 4096-byte ext4 block size in system.img")
+        block = int(run_debugfs_bytes(img, f"bmap {DEVMODE_PARA_PATH} 0").strip())
+        new_para = build_devmode_hdc_para(orig_para)
+
+        with img.open("r+b") as f:
+            f.seek(block * 4096)
+            prior = f.read(4096)
+            if prior[: len(orig_para)] != orig_para:
+                raise RuntimeError("hdc.para block content mismatch before in-place patch")
+            f.seek(block * 4096)
+            f.write(new_para + prior[len(orig_para) :])
+            f.flush()
+
+        if run_debugfs_bytes(img, f"cat {DEVMODE_PARA_PATH}") != new_para:
+            raise RuntimeError("hdc.para read-back verification failed")
+        if run_debugfs_bytes(img, f"ea_list {DEVMODE_PARA_PATH}") != orig_ea:
+            raise RuntimeError("hdc.para SELinux label changed unexpectedly")
+
+        subprocess.run(["e2fsck", "-fn", str(img)], check=True)
+        os.replace(img, out_system)
+
+
+def adapt_vendor_image(
+    oh_package: Path,
+    out_vendor: Path,
+    composer_so: Path | None = None,
+    buffer_so: Path | None = None,
+) -> None:
+    out_vendor.parent.mkdir(parents=True, exist_ok=True)
+    vendor_etc = oh_package / "vendor/etc"
+    with tempfile.TemporaryDirectory(dir=out_vendor.parent) as td:
+        work = Path(td)
+        img = work / "vendor-dodge.img"
+        shutil.copyfile(oh_package / "images/vendor.img", img)
+
+        cmds: list[str] = []
+        etc_label = work / "label-etc"
+        etc_label.write_bytes(b"u:object_r:vendor_etc_file:s0\0")
+        bin_label = work / "label-bin"
+        bin_label.write_bytes(b"u:object_r:vendor_bin_file:s0\0")
+        lib_label = work / "label-lib"
+        lib_label.write_bytes(b"u:object_r:vendor_lib_file:s0\0")
+        dir_label = work / "label-dir"
+        dir_label.write_bytes(b"u:object_r:vendor_file:s0\0")
+
+        removed: set[str] = set()
+        for name in FAJITA_VENDOR_REMOVE:
+            target = f"/etc/{name}"
+            if "Inode:" in run_debugfs(img, f"stat {target}"):
+                cmds.append(f"rm {target}")
+                removed.add(target)
+
+        def add_file(img_path: str, data: bytes, mode: int, uid: int, gid: int, label_file: Path) -> None:
+            if img_path not in removed and "Inode:" in run_debugfs(img, f"stat {img_path}"):
+                cmds.append(f"rm {img_path}")
+                removed.add(img_path)
+            staged = work / f"staged-{len(cmds)}"
+            staged.write_bytes(data)
+            cmds.extend(
+                [
+                    f"write {staged} {img_path}",
+                    f"sif {img_path} mode 0{0o100000 | mode:o}",
+                    f"sif {img_path} uid {uid}",
+                    f"sif {img_path} gid {gid}",
+                    f"ea_set -f {label_file} {img_path} security.selinux",
+                ]
+            )
+
+        # Ensure /android mount points exist for dodge-mounts.sh
+        for d in ANDROID_MOUNT_DIRS:
+            if "Inode:" not in run_debugfs(img, f"stat /{d}"):
+                cmds.append(f"mkdir /{d}")
+            cmds.extend(
+                [
+                    f"sif /{d} mode 040755",
+                    f"sif /{d} uid 0",
+                    f"sif /{d} gid 0",
+                    f"ea_set -f {dir_label} /{d} security.selinux",
+                ]
+            )
+
+        # Board configs & HDI host set
+        hdf_text = filter_hdf_devhost((vendor_etc / "init/hdf_devhost.cfg").read_text())
+        usb_text = build_dodge_usb_cfg((vendor_etc / "init.fajita.usb.cfg").read_text())
+
+        etc_files = {
+            "/etc/init/hdf_devhost.cfg": hdf_text.encode(),
+            "/etc/fstab.dodge": build_dodge_fstab().encode(),
+            "/etc/init.dodge.cfg": build_dodge_init_cfg().encode(),
+            "/etc/init.dodge.usb.cfg": usb_text.encode(),
+            "/etc/param/hardware_dodge.para": build_dodge_hardware_para().encode(),
+            "/etc/param/product_dodge.para": build_dodge_product_para().encode(),
+            "/etc/init/dodge_bridge.cfg": (VENDOR_SRC / "dodge_bridge.cfg").read_bytes(),
+        }
+        for path, payload in etc_files.items():
+            add_file(path, payload, 0o644, 0, 0, etc_label)
+
+        # Symlink qcom & sun aliases to dodge so vendor_boot's androidboot.hardware=qcom matches.
+        for alias, target in (
+            ("fstab.qcom", "fstab.dodge"),
+            ("init.qcom.cfg", "init.dodge.cfg"),
+            ("fstab.sun", "fstab.dodge"),
+            ("init.sun.cfg", "init.dodge.cfg"),
+        ):
+            if "Inode:" in run_debugfs(img, f"stat /etc/{alias}"):
+                cmds.append(f"rm /etc/{alias}")
+            cmds.extend(
+                [
+                    f"symlink /etc/{alias} {target}",
+                    f"ea_set -f {etc_label} /etc/{alias} security.selinux",
+                ]
+            )
+
+        # Vendor bridge scripts
+        bin_files = {
+            "/bin/dodge-mounts.sh": (VENDOR_SRC / "dodge-mounts.sh").read_bytes(),
+            "/bin/dodge-bridge.sh": (VENDOR_SRC / "dodge-bridge.sh").read_bytes(),
+        }
+        for path, payload in bin_files.items():
+            add_file(path, payload, 0o755, 0, 2000, bin_label)
+
+        # Optional patched Qualcomm DRM display composer & buffer allocator libraries
+        optional_libs = {
+            "/lib64/libdisplay_composer_vendor.z.so": composer_so,
+            "/lib64/passthrough/libdisplay_buffer_vendor.z.so": buffer_so,
+        }
+        verified_reads: dict[str, bytes] = {**etc_files, **bin_files}
+        for img_path, src_path in optional_libs.items():
+            if src_path is not None:
+                payload = src_path.read_bytes()
+                add_file(img_path, payload, 0o644, 0, 0, lib_label)
+                verified_reads[img_path] = payload
+
+        run_debugfs_batch(img, cmds, work)
+        subprocess.run(["e2label", str(img), "ohvendor"], check=True)
+        subprocess.run(["e2fsck", "-fn", str(img)], check=True)
+
+        # Read back every written file and verify SELinux attributes
+        for img_path, expected in verified_reads.items():
+            back = work / "readback"
+            if back.exists():
+                back.unlink()
+            run_debugfs(img, f"dump {img_path} {back}")
+            if back.read_bytes() != expected:
+                raise RuntimeError(f"read-back mismatch for {img_path}")
+            ea = run_debugfs(img, f"ea_list {img_path}")
+            if "u:object_r:vendor_" not in ea:
+                raise RuntimeError(f"missing vendor SELinux label on {img_path}: {ea}")
+
+        os.replace(img, out_vendor)
+
+
+def build_empty_data_image(out_data: Path, size_mib: int = 1024) -> None:
+    out_data.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_data.parent) as td:
+        tmp = Path(td) / "ohdata.img"
+        with tmp.open("wb") as f:
+            f.truncate(size_mib * 1024 * 1024)
+        subprocess.run(
+            [
+                "mke2fs",
+                "-q",
+                "-t",
+                "ext4",
+                "-b",
+                "4096",
+                "-L",
+                "ohdata",
+                "-O",
+                "^orphan_file,^metadata_csum_seed",
+                str(tmp),
+            ],
+            check=True,
+        )
+        subprocess.run(["e2fsck", "-fn", str(tmp)], check=True)
+        os.replace(tmp, out_data)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--oh-package", required=True, type=Path, help="Path to out/fajita/packages/phone")
+    p.add_argument("--out", required=True, type=Path, help="Output directory for dodge images")
+    p.add_argument("--composer-so", type=Path, default=None, help="Optional patched libdisplay_composer_vendor.z.so")
+    p.add_argument("--buffer-so", type=Path, default=None, help="Optional patched libdisplay_buffer_vendor.z.so")
+    p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
+    p.add_argument("--data-mib", type=int, default=1024)
+    args = p.parse_args()
+
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    sys_out = out / "system-dodge.img"
+    ven_out = out / "vendor-dodge.img"
+    adapt_system_image(args.oh_package / "images/system.img", sys_out)
+    adapt_vendor_image(args.oh_package, ven_out, args.composer_so, args.buffer_so)
+
+    outputs = [sys_out, ven_out]
+    if args.make_data_img:
+        data_out = out / "ohdata-dodge.img"
+        build_empty_data_image(data_out, size_mib=args.data_mib)
+        outputs.append(data_out)
+
+    sums = []
+    for path in outputs:
+        digest = sha256_file(path)
+        sums.append(f"{digest}  {path.name}")
+        print(f"{digest}  {path} ({path.stat().st_size} bytes)")
+    (out / "SHA256SUMS").write_text("\n".join(sums) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

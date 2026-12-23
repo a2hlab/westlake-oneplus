@@ -1,0 +1,18 @@
+diff --git a/vendor/oplus/kernel/touchpanel/synaptics_hbp/syna_tcm2.c b/vendor/oplus/kernel/touchpanel/synaptics_hbp/syna_tcm2.c
+index f366af6..de27db1 100644
+--- a/vendor/oplus/kernel/touchpanel/synaptics_hbp/syna_tcm2.c
++++ b/vendor/oplus/kernel/touchpanel/synaptics_hbp/syna_tcm2.c
+@@ -1039,6 +1039,13 @@ static int syna_dev_create_input_device(struct syna_tcm *tcm)
+ 	input_set_abs_params(input_dev,
+ 			ABS_MT_TOUCH_MINOR, 0, 255, 0, 0);
+ #endif
++	/* Expose non-zero ranges for advertised MT axes (OpenHarmony libinput). */
++	input_set_abs_params(input_dev,
++			ABS_MT_WIDTH_MAJOR, 0, 256, 0, 0);
++	input_set_abs_params(input_dev,
++			ABS_MT_PRESSURE, 0, 255, 0, 0);
++	input_set_abs_params(input_dev,
++			ABS_MT_TOOL_TYPE, 0, MT_TOOL_MAX, 0, 0);
+ 
+ 	tcm->input_dev_params.max_x = tcm_dev->max_x;
+ 	tcm->input_dev_params.max_y = tcm_dev->max_y;

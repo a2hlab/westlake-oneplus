@@ -1,0 +1,51 @@
+{
+  "system_b": {
+    "extents": 30,
+    "bytes": 803500032,
+    "filesystem": "erofs",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 794710016
+  },
+  "system_ext_b": {
+    "extents": 4,
+    "bytes": 858710016,
+    "filesystem": "erofs",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 849321984
+  },
+  "product_b": {
+    "extents": 4,
+    "bytes": 6356992,
+    "filesystem": "erofs",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 6209536
+  },
+  "vendor_b": {
+    "extents": 9,
+    "bytes": 575041536,
+    "filesystem": "erofs",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 568729600
+  },
+  "odm_b": {
+    "extents": 20,
+    "bytes": 2527195136,
+    "filesystem": "erofs",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 2499719168
+  },
+  "system_dlkm_b": {
+    "extents": 8,
+    "bytes": 12169216,
+    "filesystem": "erofs",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 11964416
+  },
+  "vendor_dlkm_b": {
+    "extents": 9,
+    "bytes": 142598144,
+    "filesystem": "ext4",
+    "filesystem_verified": true,
+    "avb_bytes_verified": 140263424
+  }
+}

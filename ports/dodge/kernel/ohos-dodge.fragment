@@ -1,0 +1,17 @@
+# OpenHarmony 7 kernel configuration fragment for OnePlus 13 (dodge / SM8750)
+# Target kernel: android15-6.6-2026-01_r37 (Linux 6.6.118, build 15863337, 4k pages)
+#
+# Already built into the running GKI 6.6.118 config:
+#   CONFIG_ANDROID_BINDER_IPC=y
+#   CONFIG_ASHMEM=y
+#   CONFIG_BLK_DEV_DM=y
+#   CONFIG_EROFS_FS=y
+#   CONFIG_EXT4_FS=y
+#   CONFIG_SECURITY_SELINUX=y
+#   CONFIG_STAGING=y
+
+CONFIG_ACCESS_TOKENID=y
+CONFIG_HILOG=y
+CONFIG_HILOG_BUFFER_SIZE=4096
+CONFIG_HIEVENT=y
+CONFIG_BBOX_BUFFER_SIZE=2048

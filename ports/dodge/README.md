@@ -1,0 +1,92 @@
+# OnePlus 13 (`dodge`, SM8750) — OpenHarmony 7.0 Port
+
+OpenHarmony 7.0.0.38 on the **OnePlus 13** (`CPH2653EEA`, codename `dodge`, SoC Qualcomm Snapdragon 8 Elite `SM8750` / `sun`), reusing the shared `fajita` OpenHarmony 7.0 system/vendor build from [`common/`](../../common/README.md) and the Qualcomm DRM/Mesa bring-up patterns from [`ports/larry`](../larry/README.md).
+
+All commands below assume you run them from `ports/dodge/`.
+
+## Status (hardware-verified on `CPH2653EEA`, slot B)
+
+| Subsystem | Status | Notes |
+|---|---|---|
+| Kernel (GKI `6.6.118-android15-8`) | **Working** | [`kernel/0001-ohos-ipc-and-logging-6.6.patch`](kernel/0001-ohos-ipc-and-logging-6.6.patch) preserves **0/9,098 KMI symbol diffs** against exact Google CI build `15863337` (`android15-6.6-2026-01_r37`); all 600 stock Android modules load cleanly, exposing `/dev/access_token_id`, `/dev/bbox`, and `/dev/binderfs/*`. |
+| First-stage boot (`boot_b` + `init_boot_b`) | **Working** | [`platform/dodge-init.c`](platform/dodge-init.c) loads `vendor_boot` `/lib/modules/modules.load.recovery` (505 modules) **with `/proc/cmdline` `<mod>.<param>=<val>` forwarding** to `finit_module()`, parses multi-extent LP v10.2 `super` metadata (slot B), maps 7 Device-Mapper volumes (`ohroot`, `ohvendor`, `ohdata`, `android_vendor`, `android_odm`, `android_system_dlkm`, `android_vendor_dlkm`), switches `a600000.ssusb` to `peripheral`, and execs `/bin/init_early`. |
+| USB & root `hdc` | **Working** | Enumerates on `a600000.dwc3` in ~17 s; permanent wake-lock & `/sys/power/state` read-only guard in [`platform/vendor/dodge-bridge.sh`](platform/vendor/dodge-bridge.sh) keeps USB/HDC stable indefinitely. |
+| Display (BOE X2 LTPO OLED) | **Working** | Real `qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd` active at **1440×3168 @ 120 Hz** (hardware VSync locked at `8.24 ms`, backlight via `panel0-backlight`, `71 mm × 158 mm`). Uses [`0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch) and [`0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch). |
+| OpenHarmony 7.0 Desktop & Apps | **Working** | `render_service`, `composer_host`, `allocator_host`, `foundation`, `accountmgr` (user 100 active), `com.ohos.sceneboard` lock screen + home screen, and native OpenHarmony HAP install/launch verified at 1440×3168 (currently Mesa `kms_swrast`/`softpipe`). |
+| Touchscreen (Synaptics S3910) | **Working** | Probed on `spi0.0` (`touchpanel`, `23040×50688`), bridged by [`platform/dodge-touchd.c`](platform/dodge-touchd.c) over `/dev/uinput` so OpenHarmony `MultimodalInput` registers it cleanly (`deviceType: 17`) without rebuilding out-of-tree OPLUS touch modules. |
+| GPU acceleration (`llvmpipe` / Adreno 830) | **Planned** | Software `softpipe` renders correctly (~5 s/frame at 1440×3168). Multi-threaded `llvmpipe` and upstream Mesa Turnip A8xx + `msm_kgsl.ko` are next. |
+| Wi-Fi / Audio / RTC | **Planned** | `audio_server` and `wifi_manager_service` are stopped by `dodge-bridge.sh` until `cnss2`/WLAN and ADSP audio are bridged. |
+
+## Key differences from OnePlus Nord N30 (`ports/larry`)
+
+1. **Android Boot Header v4 split + GKI 6.6.118:** The OnePlus 13 uses separate `boot_b` (kernel only) and `init_boot_b` (legacy-LZ4 ramdisk only) partitions, plus a 514-module `vendor_boot_b` ramdisk. [`platform/build_boot_v4.py`](platform/build_boot_v4.py) packs both v4 images cleanly while preserving stock OS version and `cmdline`.
+2. **Kernel module parameter forwarding from `/proc/cmdline`:** Linux `finit_module()` does not automatically apply `/proc/cmdline` `<module>.<param>=<val>` tokens to out-of-tree `.ko` modules. `dodge-init.c` implements Android `libmodprobe`-style matching so `msm_drm.ko` receives ABL's `dsi_display0=qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd:...` (instead of falling back to a 1080×2400 dummy panel) and `oplus_bsp_tp_custom.ko` receives `synaptics-s3910`.
+3. **Multi-extent `super` volumes & mixed filesystems:** Slot B logical partitions span up to 30 linear extents with EROFS (`vendor_b`, `odm_b`, `system_dlkm_b`) and ext4 (`vendor_dlkm_b`, `ohroot_b`, `ohvendor_b`, `ohdata_b`). `dodge-init.c` builds multi-target `dm-linear` tables directly via `/dev/mapper/control`.
+4. **SM8750 USB peripheral switch:** `/sys/class/udc/a600000.dwc3` only registers after writing `"peripheral"` to `/sys/bus/platform/devices/a600000.ssusb/mode`.
+5. **SM8750 `msm_drm` multi-connector & `GbmMmap` quirks:**
+   - `msm_drm` exposes `DP-1`, `DSI-1`, `Virtual-1`, and `Virtual-2`. [`platform/0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch) filters `DrmDevice::FindAllConnector` to connected `DRM_MODE_CONNECTOR_DSI` so `DSI-1` owns `displayId=0` and CRTC pipe 0, and adds a monotonic 60 Hz fallback when `drmWaitVBlank` fails during CMD-mode idle.
+   - On SM8750 Linux 6.6 `msm_drm`, direct `mmap()` on a dumb-buffer `prime_fd` returns `EINVAL`. [`platform/0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch) falls back in `GbmMmap()` to `drmPrimeFDToHandle()` → `DRM_IOCTL_MODE_MAP_DUMB` → `mmap()` → `DRM_IOCTL_GEM_CLOSE` on `/dev/dri/renderD128`.
+6. **Synaptics S3910 zero-range input axes:** Stock `touchpanel` reports `[0..0]` for `ABS_PRESSURE`, `ABS_MT_WIDTH_MAJOR`, `ABS_MT_TOOL_TYPE`, and `ABS_MT_PRESSURE`, causing libinput to skip it. [`platform/dodge-touchd.c`](platform/dodge-touchd.c) grabs `touchpanel` and re-emits clean protocol-B multitouch events through `/dev/uinput` (and forwards `notify_panel_blank=1` on DPMS resume). An out-of-tree kernel source patch is also included at [`kernel/0002-synaptics-tcm-axis-ranges.patch`](kernel/0002-synaptics-tcm-axis-ranges.patch).
+
+## Layout
+
+```
+ports/dodge/
+  model.sh                        Board constants (codename, slot B, panel, UDC, touch)
+  device.json                     Measured stock CPH2653EEA baseline
+  sources.json                    Pinned Google GKI 6.6.118 & reference commit hashes
+  layout-verified.json            Offline-verified stock slot B super layout
+  RECOVERY.md                     Backup & restore procedures (slot B safety rules)
+  kernel/
+    0001-ohos-ipc-and-logging-6.6.patch   OpenHarmony AccessToken/HiLog/HiEvent/Binder for GKI 6.6 (0 KMI diffs)
+    0002-synaptics-tcm-axis-ranges.patch  Reference touch axis fix for OPLUS syna_tcm2.c
+    ohos-dodge.fragment                   Kconfig fragment for GKI build
+    manifest_15863337.xml                 Exact Google CI build 15863337 manifest
+    build-dodge-kernel.sh                 Reproducible GKI + KMI-verified kernel build script
+  platform/
+    dodge-init.c                  PID 1 first-stage init (modules + cmdline params + LP DM + binderfs + USB)
+    dodge-probe.c                 90 s self-returning USB-ACM diagnostic init for bring-up
+    dodge-touchd.c                Userspace uinput bridge for Synaptics S3910 + display resume helper
+    build-first-stage.sh          Builds inspect-dodge (host) + init-dodge & dodge-touchd (ARM64 OHOS)
+    build_boot_v4.py              Android Boot v4 packer/unpacker & OHOS CPIO ramdisk rewriter
+    rebuild_display_libs.py       Rebuilds patched libdisplay_composer_vendor.z.so & libdisplay_buffer_vendor.z.so
+    0009-dodge-dsi-primary-connector.patch
+    0010-dodge-gbm-mmap-dumb-fallback.patch
+    adapt_images.py               Adapts fajita system.img & vendor.img for dodge
+    super_plan.py                 Offline super partition space planner
+    flash_dodge.py                Guarded fastboot/fastbootd flasher (never touches protected partitions)
+    vendor/                       dodge_bridge.cfg, dodge-bridge.sh, dodge-mounts.sh
+  inventory.py, capture.py, inspect_boot.py, layout.py, kernel_inputs.py, backup_calibration.py
+  test_*.py                       48+ offline unit tests
+```
+
+## Build overview
+
+1. **Back up the phone first** (see [`RECOVERY.md`](RECOVERY.md)): capture stock `boot_b`, `init_boot_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta*`, `super`, plus `persist`, `modemst1`, `modemst2`, `fsg` into `private/` (git-ignored).
+2. **Build the OHOS GKI 6.6.118 kernel** on Linux:
+   ```sh
+   bash kernel/build-dodge-kernel.sh
+   ```
+3. **Build OpenHarmony 7.0 (`out/fajita`)** and **Mesa 25.0.7 (`msm_drm`)** using [`ports/enchilada/scripts`](../enchilada/scripts) and [`ports/larry/gpu/build-gpu.sh`](../larry/gpu/build-gpu.sh).
+4. **Rebuild the patched display HAL libraries** on the Linux build server:
+   ```sh
+   python3 platform/rebuild_display_libs.py \
+     --oh-root ~/oh70/src \
+     --patches-dir ../larry/platform \
+     --extra-patch platform/0009-dodge-dsi-primary-connector.patch \
+     --extra-patch platform/0010-dodge-gbm-mmap-dumb-fallback.patch \
+     --out ./out/display-libs
+   ```
+5. **Build first-stage `init-dodge` and `dodge-touchd`** (requires OpenHarmony native Clang SDK):
+   ```sh
+   OHOS_NATIVE_SDK=/path/to/ohos-sdk/native bash platform/build-first-stage.sh
+   ```
+6. **Adapt images & pack Boot v4 pair:** use `platform/adapt_images.py` and `platform/build_boot_v4.py`, then flash slot B (`ohroot_b`, `ohvendor_b`, `ohdata_b`, `boot_b`, `init_boot_b`) via `fastbootd` / `fastboot` (remember: entering `fastbootd` requires stock `init_boot_b.img` flashed temporarily in `init_boot_b`, then restoring `init_boot-oh7-dodge.img` in bootloader before rebooting).
+
+> **Slot safety:** On `CPH2653EEA` with `slot-unbootable:a: yes`, **never** switch active slot to A, and never modify `persist`, `modemst1`, `modemst2`, `fsg`, `odm_b`, `vendor_b`, `vendor_dlkm_b`, `system_dlkm_b`, `recovery_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta*`, or `userdata`.
+
+## Local verification
+
+```sh
+python3 -B -m unittest discover -s . -p 'test_*.py' -v
+```

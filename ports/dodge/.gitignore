@@ -1,0 +1,10 @@
+# Build outputs and local device captures. No binary or device dump is committed.
+private/
+out/
+platform/out/
+obj/
+__pycache__/
+*.img
+*.tgz
+*.zip
+*.gz

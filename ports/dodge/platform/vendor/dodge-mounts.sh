@@ -1,0 +1,97 @@
+#!/system/bin/sh
+# dodge-mounts: mount OnePlus 13 (CPH2653EEA / SM8750, slot B) stock driver partitions
+# read-only under /vendor/android before OpenHarmony builds service mount sandboxes.
+#
+# Logical partitions are multi-extent inside super (slot B) and pre-mapped by
+# dodge-init via Linux Device-Mapper under /dev/block/mapper/:
+#   /dev/block/mapper/android_vendor       -> /vendor/android/vendor       (erofs, ro)
+#   /dev/block/mapper/android_odm          -> /vendor/android/odm          (erofs, ro)
+#   /dev/block/mapper/android_system_dlkm  -> /vendor/android/system_dlkm  (erofs, ro)
+#   /dev/block/mapper/android_vendor_dlkm  -> /vendor/android/vendor_dlkm  (ext4,  ro,noload)
+#
+# Physical slot-B firmware partitions:
+#   /dev/block/by-name/modem_b      -> /vendor/android/vendor/firmware_mnt (vfat, ro)
+#   /dev/block/by-name/bluetooth_b  -> /vendor/android/vendor/bt_firmware  (vfat, ro)
+#   /dev/block/by-name/dsp_b        -> /vendor/android/vendor/dsp          (ext4, ro,noload)
+export PATH=/system/bin:/vendor/bin
+A=/vendor/android
+F=$A/firmware
+MAP=/dev/block/mapper
+
+log() {
+    echo "dodge-mounts: $*" > /dev/kmsg
+    echo "$(cut -d' ' -f1 /proc/uptime) mounts: $*" >> /dev/.dodge.log
+}
+
+# 40-second crash-loop breaker (cleared by dodge-bridge.sh once boot stays up).
+MARK=/data/dodge-bridge-trying
+SKIP=/dev/.dodge-bridge-skipped
+if [ -e "$MARK" ]; then
+    rm -f "$MARK"
+    sync
+    : > "$SKIP"
+    [ -c /dev/kgsl-3d0 ] && chmod 600 /dev/kgsl-3d0
+    log "previous boot died within 40 s: skipping driver bridge and GPU on this boot"
+    exit 0
+fi
+: > "$MARK" && sync
+
+# Wait (bounded 5 s) for device-mapper nodes and slot-B firmware partitions.
+n=0
+while [ ! -b "$MAP/android_vendor_dlkm" ] || [ ! -b /dev/block/by-name/dsp_b ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 50 ]; then
+        log "required block devices missing after 5 s"
+        exit 1
+    fi
+    sleep 0.1
+done
+
+mount_dm() {
+    # $1=subdir $2=dm_name $3=fstype $4=options
+    mkdir -p "$A/$1"
+    grep -q " $A/$1 " /proc/mounts && return 0
+    if [ ! -b "$MAP/$2" ]; then
+        log "missing mapper node $MAP/$2"
+        return 1
+    fi
+    mount -t "$3" -o "$4" "$MAP/$2" "$A/$1" || { log "mount $1 ($3) failed"; return 1; }
+}
+
+mount_dm vendor       android_vendor      erofs ro
+mount_dm odm          android_odm         erofs ro
+mount_dm system_dlkm  android_system_dlkm erofs ro
+mount_dm vendor_dlkm  android_vendor_dlkm ext4  ro,noload
+
+mount_byname() {
+    # $1=subdir under $A/vendor $2=part_name $3=fstype $4=options
+    mkdir -p "$A/vendor/$1"
+    grep -q " $A/vendor/$1 " /proc/mounts && return 0
+    mount -t "$3" -o "$4" "/dev/block/by-name/$2" "$A/vendor/$1" || { log "mount $2 failed"; return 1; }
+}
+
+if grep -q " $A/vendor " /proc/mounts; then
+    mount_byname firmware_mnt modem_b     vfat ro
+    mount_byname bt_firmware  bluetooth_b vfat ro
+    mount_byname dsp          dsp_b       ext4 ro,noload
+fi
+
+# Unified kernel firmware search directory (Android precedence order).
+mkdir -p "$F"
+if ! grep -q " $F " /proc/mounts; then
+    mount -t tmpfs -o size=8m,mode=755 tmpfs "$F" || { log "tmpfs for firmware failed"; exit 1; }
+fi
+for d in "$A/odm/firmware" "$A/vendor/firmware" "$A/vendor/firmware_mnt/image" \
+         "$A/odm/etc/wifi" "$A/vendor/bt_firmware/image"; do
+    [ -d "$d" ] && ln -s "$d"/* "$F/" 2> /dev/null || true
+done
+
+if [ -w /sys/module/firmware_class/parameters/path ]; then
+    echo -n "$F" > /sys/module/firmware_class/parameters/path
+fi
+
+[ -c /dev/kgsl-3d0 ] && chmod 666 /dev/kgsl-3d0
+[ -c /dev/dri/card0 ] && chmod 666 /dev/dri/card0
+[ -c /dev/dri/renderD128 ] && chmod 666 /dev/dri/renderD128
+
+log "$(grep -c " $A/" /proc/mounts) mounts under $A, $(ls "$F" | wc -l) firmware links"

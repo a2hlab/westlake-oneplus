@@ -1,0 +1,53 @@
+{
+  "reference": {
+    "repo": "a2hlab/westlake-oneplus",
+    "commit": "1e0c1744d55701904a70c810ae43804248370149",
+    "manifest": "common/manifests/oh70-full-pinned.xml",
+    "product_base": "fajita",
+    "layout_reader": "common/tools/lp_extents.py",
+    "reader_sha256": "911ff08f33cbe757662de11d955cd2a8fe69aa83494d7fd4cdc852a34736371b"
+  },
+  "original_init_boot": {
+    "archive": "https://roms.danielspringer.at/index.php?archive_device=Oneplus+13&archive_region=EU&view=ota",
+    "region": "EU",
+    "version": "CPH2653_16.0.10.600(EX01)",
+    "ota": "CPH2653_11.F.94_2940_202609141259",
+    "archive_package_md5_label_only": "d163fc51f9629c2f2ba6b6cc557a1f95",
+    "downloaded_partition": "init_boot",
+    "bytes": 8388608,
+    "sha256": "bb1953d9e2b589e16374d9ba14c39bf3e89ccef8c09c110ad45b977824a80386",
+    "matches_magisk_original_sha1": true,
+    "matches_device_vbmeta_b_init_boot_sha256": true,
+    "full_ota_downloaded": false
+  },
+  "running_common_kernel": {
+    "release": "android15-6.6-2026-01_r37",
+    "repository": "https://android.googlesource.com/kernel/common",
+    "revision": "c4127a25dcf3c8923daffa62632816f6acf0e135",
+    "kernel_bid": "15863337",
+    "target": "kernel_aarch64",
+    "release_index": "https://source.android.com/static/docs/core/architecture/kernel/gki-android15-6_6-release-builds.json",
+    "image_url": "https://ci.android.com/builds/submitted/15863337/kernel_aarch64/latest/raw/Image",
+    "image_bytes": 36801024,
+    "image_sha256": "3ccbdb1b4bd1c8610b4d6fd987ea9247ca95b43c0ddd21d3e51de771607bad24",
+    "manifest_url": "https://ci.android.com/builds/submitted/15863337/kernel_aarch64/latest/raw/manifest_15863337.xml",
+    "manifest_file": "kernel/manifest_15863337.xml",
+    "manifest_sha256": "b72b737069e5678b7cccf3c6bc5650f7dfec28e2c88d7da54b59432e1d63b0e7"
+  },
+  "stock_source_candidate": {
+    "release_label": "CPH2653_16.0.9.401(EX01)",
+    "firmware_match": false,
+    "manifest": "oneplus_13_b.xml",
+    "manifest_repo": "OnePlusOSS/kernel_manifest",
+    "manifest_commit": "f8e50677874c65b6da41057d2f39be7b4ef3c08a",
+    "branch": "oneplus/sm8750_b_16.0.0_oneplus_13",
+    "repositories": {
+      "OnePlusOSS/android_kernel_common_oneplus_sm8750": "e1b346b6b4f4096eb342ae3684838a942fd6f6c4",
+      "OnePlusOSS/android_kernel_oneplus_sm8750": "6028f47faddaa27700f8dd3a1d83906ea8f27170",
+      "OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8750": "d50b305f7da9e14715a25120a4ac7b1a4b8b97c3"
+    },
+    "board_file": "vendor/qcom/opensource/display-devicetree/oplus/dodge-23821-display-sun-overlay.dts",
+    "touch_driver": "vendor/oplus/kernel/touchpanel/synaptics_hbp/syna_tcm2.c",
+    "touch_spi": "vendor/oplus/kernel/touchpanel/synaptics_hbp/syna_tcm2_platform_spi.c"
+  }
+}
