@@ -90,8 +90,25 @@ if [ -w /sys/module/firmware_class/parameters/path ]; then
     echo -n "$F" > /sys/module/firmware_class/parameters/path
 fi
 
+# Switch CPU governor from bootloader 'performance' default to schedutil to avoid overheating.
+for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+    [ -w "$g" ] && echo schedutil > "$g" 2> /dev/null || true
+done
+
+# Load Adreno 830 GPU driver (msm_kgsl.ko) unless /data/dodge-skip-gpu is present.
+if [ ! -e /data/dodge-skip-gpu ] && [ ! -c /dev/kgsl-3d0 ] && [ -f "$A/vendor_dlkm/lib/modules/msm_kgsl.ko" ]; then
+    insmod "$A/vendor_dlkm/lib/modules/msm_kgsl.ko" 2> /dev/null || log "msm_kgsl insmod failed"
+    n=0
+    while [ ! -c /dev/kgsl-3d0 ] && [ "$n" -lt 30 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+fi
+
 [ -c /dev/kgsl-3d0 ] && chmod 666 /dev/kgsl-3d0
+[ -c /dev/dma_heap/system ] && chmod 666 /dev/dma_heap/system
+[ -c /dev/dma_heap/qcom,system ] && chmod 666 /dev/dma_heap/qcom,system
 [ -c /dev/dri/card0 ] && chmod 666 /dev/dri/card0
 [ -c /dev/dri/renderD128 ] && chmod 666 /dev/dri/renderD128
 
-log "$(grep -c " $A/" /proc/mounts) mounts under $A, $(ls "$F" | wc -l) firmware links"
+log "$(grep -c " $A/" /proc/mounts) mounts under $A, $(ls "$F" | wc -l) firmware links, kgsl=$(ls /dev/kgsl-3d0 2> /dev/null || echo none)"

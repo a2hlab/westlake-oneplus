@@ -9,6 +9,8 @@ Run on the Linux build server after 05-build-oh.sh completes:
       --out ~/dodge-build/images \
       [--composer-so path/to/libdisplay_composer_vendor.z.so] \
       [--buffer-so path/to/libdisplay_buffer_vendor.z.so] \
+      [--touchd path/to/dodge-touchd] \
+      [--turnip-icd path/to/libvulkan_freedreno.so] \
       [--make-data-img]
 """
 import argparse
@@ -140,9 +142,7 @@ def build_dodge_init_cfg() -> str:
             {
                 "name": "pre-init",
                 "cmds": [
-                    "export LIBGL_ALWAYS_SOFTWARE 1",
-                    "export GALLIUM_DRIVER softpipe",
-                    "export MESA_LOADER_DRIVER_OVERRIDE kms_swrast",
+                    "export MESA_LOADER_DRIVER_OVERRIDE zink",
                 ],
             },
             {
@@ -152,6 +152,7 @@ def build_dodge_init_cfg() -> str:
                     "chmod 0664 /sys/class/backlight/panel0-backlight/brightness",
                     "chmod 0666 /dev/dma_heap/system",
                     "chmod 0666 /dev/dma_heap/qcom,system",
+                    "chmod 0666 /dev/kgsl-3d0",
                 ],
             },
         ],
@@ -195,20 +196,81 @@ def filter_hdf_devhost(fajita_hdf_text: str) -> str:
     return json.dumps(hosts, indent=2) + "\n"
 
 
-def adapt_system_image(src_system: Path, out_system: Path) -> None:
+def strip_softpipe_graphic_cfg(graphic_cfg_text: str) -> str:
+    """Remove software-rendering overrides from /system/etc/init/graphic.cfg for Adreno 830 Zink."""
+    cfg = json.loads(graphic_cfg_text)
+    drop_prefixes = ("export LIBGL_ALWAYS_SOFTWARE ", "export GALLIUM_DRIVER ")
+    for job in cfg.get("jobs", []):
+        cmds = job.get("cmds")
+        if isinstance(cmds, list):
+            job["cmds"] = [c for c in cmds if not any(c.startswith(p) for p in drop_prefixes)]
+    return json.dumps(cfg, indent=4) + "\n"
+
+
+def adapt_system_image(
+    src_system: Path,
+    out_system: Path,
+    turnip_icd: Path | None = None,
+) -> None:
     out_system.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_system.parent) as td:
         work = Path(td)
         img = work / "system-dodge.img"
         shutil.copyfile(src_system, img)
 
-        rm_cmds = []
+        cmds: list[str] = []
         for cfg in FAJITA_MODEM_CFGS:
             st = run_debugfs(img, f"stat {cfg}")
             if "Type: regular" in st:
-                rm_cmds.append(f"rm {cfg}")
-        if rm_cmds:
-            run_debugfs_batch(img, rm_cmds, work)
+                cmds.append(f"rm {cfg}")
+
+        if turnip_icd is not None:
+            sys_lib_label = work / "label-sys-lib"
+            sys_lib_label.write_bytes(b"u:object_r:system_lib_file:s0\0")
+            sys_etc_label = work / "label-sys-etc"
+            sys_etc_label.write_bytes(b"u:object_r:system_etc_file:s0\0")
+
+            icd_target = "/system/lib64/libvulkan_freedreno.so"
+            if "Inode:" in run_debugfs(img, f"stat {icd_target}"):
+                cmds.append(f"rm {icd_target}")
+            icd_bytes = turnip_icd.read_bytes()
+            staged_icd = work / "libvulkan_freedreno.so"
+            staged_icd.write_bytes(icd_bytes)
+            cmds.extend(
+                [
+                    f"write {staged_icd} {icd_target}",
+                    f"sif {icd_target} mode 0100644",
+                    f"sif {icd_target} uid 0",
+                    f"sif {icd_target} gid 0",
+                    f"ea_set -f {sys_lib_label} {icd_target} security.selinux",
+                ]
+            )
+
+            graphic_cfg_path = "/system/etc/init/graphic.cfg"
+            if "Type: regular" in run_debugfs(img, f"stat {graphic_cfg_path}"):
+                orig_gcfg = run_debugfs_bytes(img, f"cat {graphic_cfg_path}").decode()
+                new_gcfg = strip_softpipe_graphic_cfg(orig_gcfg).encode()
+                staged_gcfg = work / "graphic.cfg"
+                staged_gcfg.write_bytes(new_gcfg)
+                cmds.extend(
+                    [
+                        f"rm {graphic_cfg_path}",
+                        f"write {staged_gcfg} {graphic_cfg_path}",
+                        f"sif {graphic_cfg_path} mode 0100644",
+                        f"sif {graphic_cfg_path} uid 0",
+                        f"sif {graphic_cfg_path} gid 0",
+                        f"ea_set -f {sys_etc_label} {graphic_cfg_path} security.selinux",
+                    ]
+                )
+
+        if cmds:
+            run_debugfs_batch(img, cmds, work)
+
+        if turnip_icd is not None:
+            back = work / "readback-icd"
+            run_debugfs(img, f"dump /system/lib64/libvulkan_freedreno.so {back}")
+            if back.read_bytes() != turnip_icd.read_bytes():
+                raise RuntimeError("read-back mismatch for /system/lib64/libvulkan_freedreno.so")
 
         # In-place 1-block devmode patch preserving SELinux extended attributes.
         orig_para = run_debugfs_bytes(img, f"cat {DEVMODE_PARA_PATH}")
@@ -242,6 +304,8 @@ def adapt_vendor_image(
     out_vendor: Path,
     composer_so: Path | None = None,
     buffer_so: Path | None = None,
+    touchd_bin: Path | None = None,
+    turnip_icd: Path | None = None,
 ) -> None:
     out_vendor.parent.mkdir(parents=True, exist_ok=True)
     vendor_etc = oh_package / "vendor/etc"
@@ -328,18 +392,21 @@ def adapt_vendor_image(
                 ]
             )
 
-        # Vendor bridge scripts
+        # Vendor bridge scripts & optional touchscreen uinput daemon
         bin_files = {
             "/bin/dodge-mounts.sh": (VENDOR_SRC / "dodge-mounts.sh").read_bytes(),
             "/bin/dodge-bridge.sh": (VENDOR_SRC / "dodge-bridge.sh").read_bytes(),
         }
+        if touchd_bin is not None:
+            bin_files["/bin/dodge-touchd"] = touchd_bin.read_bytes()
         for path, payload in bin_files.items():
             add_file(path, payload, 0o755, 0, 2000, bin_label)
 
-        # Optional patched Qualcomm DRM display composer & buffer allocator libraries
+        # Optional patched Qualcomm DRM display libs & Adreno 830 Turnip Vulkan ICD
         optional_libs = {
             "/lib64/libdisplay_composer_vendor.z.so": composer_so,
             "/lib64/passthrough/libdisplay_buffer_vendor.z.so": buffer_so,
+            "/lib64/chipsetsdk/libvulkan_freedreno.so": turnip_icd,
         }
         verified_reads: dict[str, bytes] = {**etc_files, **bin_files}
         for img_path, src_path in optional_libs.items():
@@ -399,6 +466,8 @@ def main() -> int:
     p.add_argument("--out", required=True, type=Path, help="Output directory for dodge images")
     p.add_argument("--composer-so", type=Path, default=None, help="Optional patched libdisplay_composer_vendor.z.so")
     p.add_argument("--buffer-so", type=Path, default=None, help="Optional patched libdisplay_buffer_vendor.z.so")
+    p.add_argument("--touchd", type=Path, default=None, help="Optional compiled dodge-touchd ARM64 binary")
+    p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
     p.add_argument("--data-mib", type=int, default=1024)
     args = p.parse_args()
@@ -408,8 +477,15 @@ def main() -> int:
 
     sys_out = out / "system-dodge.img"
     ven_out = out / "vendor-dodge.img"
-    adapt_system_image(args.oh_package / "images/system.img", sys_out)
-    adapt_vendor_image(args.oh_package, ven_out, args.composer_so, args.buffer_so)
+    adapt_system_image(args.oh_package / "images/system.img", sys_out, args.turnip_icd)
+    adapt_vendor_image(
+        args.oh_package,
+        ven_out,
+        args.composer_so,
+        args.buffer_so,
+        args.touchd,
+        args.turnip_icd,
+    )
 
     outputs = [sys_out, ven_out]
     if args.make_data_img:

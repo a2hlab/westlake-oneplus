@@ -319,6 +319,31 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         self.assertIn("dodge-touchscreen", touchd)
         self.assertIn("notify_panel_blank", touchd)
         subprocess.run(["bash", "-n", str(ROOT / "platform/build-first-stage.sh")], check=True)
+        subprocess.run(["bash", "-n", str(ROOT / "platform/build-turnip-a8xx.sh")], check=True)
+        cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
+        self.assertIn("dodge_touchd", {s["name"] for s in cfg["services"]})
+        init_cfg = json.loads(adapt_images.build_dodge_init_cfg())
+        pre_cmds = next(j["cmds"] for j in init_cfg["jobs"] if j["name"] == "pre-init")
+        self.assertIn("export MESA_LOADER_DRIVER_OVERRIDE zink", pre_cmds)
+
+        sample_gcfg = json.dumps(
+            {
+                "jobs": [
+                    {
+                        "name": "init",
+                        "cmds": [
+                            "export LIBGL_ALWAYS_SOFTWARE 1",
+                            "export GALLIUM_DRIVER softpipe",
+                            "mkdir /data/system 0771 system system",
+                        ],
+                    }
+                ],
+                "services": [{"name": "render_service"}],
+            }
+        )
+        cleaned = json.loads(adapt_images.strip_softpipe_graphic_cfg(sample_gcfg))
+        self.assertEqual(cleaned["jobs"][0]["cmds"], ["mkdir /data/system 0771 system system"])
+        self.assertEqual(cleaned["services"][0]["name"], "render_service")
 
     @unittest.skipUnless(INSPECT_BIN.is_file(), "requires built inspect-dodge")
     def test_inspect_dodge_forwards_cmdline_module_params(self):

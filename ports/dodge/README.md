@@ -12,9 +12,10 @@ All commands below assume you run them from `ports/dodge/`.
 | First-stage boot (`boot_b` + `init_boot_b`) | **Working** | [`platform/dodge-init.c`](platform/dodge-init.c) loads `vendor_boot` `/lib/modules/modules.load.recovery` (505 modules) **with `/proc/cmdline` `<mod>.<param>=<val>` forwarding** to `finit_module()`, parses multi-extent LP v10.2 `super` metadata (slot B), maps 7 Device-Mapper volumes (`ohroot`, `ohvendor`, `ohdata`, `android_vendor`, `android_odm`, `android_system_dlkm`, `android_vendor_dlkm`), switches `a600000.ssusb` to `peripheral`, and execs `/bin/init_early`. |
 | USB & root `hdc` | **Working** | Enumerates on `a600000.dwc3` in ~17 s; permanent wake-lock & `/sys/power/state` read-only guard in [`platform/vendor/dodge-bridge.sh`](platform/vendor/dodge-bridge.sh) keeps USB/HDC stable indefinitely. |
 | Display (BOE X2 LTPO OLED) | **Working** | Real `qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd` active at **1440×3168 @ 120 Hz** (hardware VSync locked at `8.24 ms`, backlight via `panel0-backlight`, `71 mm × 158 mm`). Uses [`0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch) and [`0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch). |
-| OpenHarmony 7.0 Desktop & Apps | **Working** | `render_service`, `composer_host`, `allocator_host`, `foundation`, `accountmgr` (user 100 active), `com.ohos.sceneboard` lock screen + home screen, and native OpenHarmony HAP install/launch verified at 1440×3168 (currently Mesa `kms_swrast`/`softpipe`). |
-| Touchscreen (Synaptics S3910) | **Working** | Probed on `spi0.0` (`touchpanel`, `23040×50688`), bridged by [`platform/dodge-touchd.c`](platform/dodge-touchd.c) over `/dev/uinput` so OpenHarmony `MultimodalInput` registers it cleanly (`deviceType: 17`) without rebuilding out-of-tree OPLUS touch modules. |
-| GPU acceleration (`llvmpipe` / Adreno 830) | **Planned** | Software `softpipe` renders correctly (~5 s/frame at 1440×3168). Multi-threaded `llvmpipe` and upstream Mesa Turnip A8xx + `msm_kgsl.ko` are next. |
+| OpenHarmony 7.0 Desktop & Apps | **Working** | `render_service`, `composer_host`, `allocator_host`, `foundation`, `accountmgr` (user 100 active), `com.ohos.sceneboard` lock screen + home screen, and native OpenHarmony HAPs run hardware-accelerated at 1440×3168 via **Mesa Zink + Turnip Adreno 830 (`msm_kgsl.ko`)**. |
+| Touchscreen (Synaptics S3910) | **Working** | Probed on `spi0.0` (`touchpanel`, `23040×50688`), auto-started by `dodge_bridge.cfg` via [`platform/dodge-touchd.c`](platform/dodge-touchd.c) over `/dev/uinput` (`deviceType: 17`) without rebuilding out-of-tree OPLUS touch modules. |
+| GPU acceleration (Adreno 830) | **Working** | `msm_kgsl.ko` auto-loaded in `dodge-mounts.sh` (`/dev/kgsl-3d0`, `Adreno830v2`), paired with standalone upstream Mesa `main` Turnip A8xx KGSL ([`platform/build-turnip-a8xx.sh`](platform/build-turnip-a8xx.sh), Vulkan 1.4.370) plugged into Mesa 25.0.7 Zink (`OpenGL ES 3.2`). Verified 100/100 1440×3168 window frames PASS (`0.22 ms` draw, `0.13 ms` swap, `4.29 ms` GPU fence, 0 KGSL faults). |
+| Thermal / CPU Governor | **Working** | `dodge-mounts.sh` switches `cpufreq` from bootloader `performance` default to `schedutil`, keeping temperatures low under desktop and app load. |
 | Wi-Fi / Audio / RTC | **Planned** | `audio_server` and `wifi_manager_service` are stopped by `dodge-bridge.sh` until `cnss2`/WLAN and ADSP audio are bridged. |
 
 ## Key differences from OnePlus Nord N30 (`ports/larry`)
@@ -48,6 +49,7 @@ ports/dodge/
     dodge-probe.c                 90 s self-returning USB-ACM diagnostic init for bring-up
     dodge-touchd.c                Userspace uinput bridge for Synaptics S3910 + display resume helper
     build-first-stage.sh          Builds inspect-dodge (host) + init-dodge & dodge-touchd (ARM64 OHOS)
+    build-turnip-a8xx.sh          Builds standalone upstream Mesa Turnip A8xx KGSL Vulkan ICD (Adreno 830)
     build_boot_v4.py              Android Boot v4 packer/unpacker & OHOS CPIO ramdisk rewriter
     rebuild_display_libs.py       Rebuilds patched libdisplay_composer_vendor.z.so & libdisplay_buffer_vendor.z.so
     0009-dodge-dsi-primary-connector.patch

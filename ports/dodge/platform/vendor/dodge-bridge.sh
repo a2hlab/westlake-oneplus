@@ -48,12 +48,26 @@ no_wifi() {
 }
 
 keep_awake() {
-    # Re-assert /sys/power/state lock after init finishes boot jobs, and keep display awake.
+    # Re-assert device node permissions and /sys/power/state lock after init jobs,
+    # then wait for power_manager SA so performance mode, awake timeout, and OLED
+    # brightness stick instead of firing before samgr brings up power_manager.
     for _ in 1 2 3 4 5; do
         sleep 5
         lock_suspend
+        [ -c /dev/kgsl-3d0 ] && chmod 0666 /dev/kgsl-3d0 2> /dev/null || true
+        [ -c /dev/dma_heap/system ] && chmod 0666 /dev/dma_heap/system 2> /dev/null || true
+        [ -c /dev/dma_heap/qcom,system ] && chmod 0666 /dev/dma_heap/qcom,system 2> /dev/null || true
     done
-    power-shell setmode 602 > /dev/null 2>&1 || true
+    n=0
+    while [ "$n" -lt 40 ]; do
+        if power-shell setmode 602 2> /dev/null | grep -q "Success"; then
+            break
+        fi
+        n=$((n + 1))
+        sleep 3
+    done
+    power-shell display -s 180 > /dev/null 2>&1 || true
+    power-shell timeout -o 600000 > /dev/null 2>&1 || true
 }
 
 settled() {

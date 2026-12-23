@@ -99,7 +99,11 @@ static int create_uinput_touch(int raw_fd)
     if (ioctl(raw_fd, EVIOCGABS(ABS_MT_POSITION_Y), &ay) == 0 && ay.maximum > 0)
         max_y = ay.maximum;
 
-    int ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    int ufd = -1;
+    for (int i = 0; i < 50 && ufd < 0; i++) {
+        ufd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+        if (ufd < 0) usleep(100000);
+    }
     if (ufd < 0) {
         kmsg("<3>dodge-touchd: failed to open /dev/uinput\n");
         return -1;
