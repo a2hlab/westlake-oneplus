@@ -56,6 +56,7 @@ REQUIRED_HDI_HOSTS = {
     "pin_auth_host",
     "user_auth_host",
     "power_host",
+    "audio_host",
     "wifi_host",
     "wpa_host",
     "hostapd_host",
@@ -63,6 +64,7 @@ REQUIRED_HDI_HOSTS = {
 
 ANDROID_MOUNT_DIRS = (
     "android",
+    "android/system",
     "android/vendor",
     "android/odm",
     "android/system_dlkm",
@@ -316,6 +318,9 @@ def adapt_vendor_image(
     turnip_icd: Path | None = None,
     rfkill_ko: Path | None = None,
     clock_bin: Path | None = None,
+    audiod_bin: Path | None = None,
+    audio_render_so: Path | None = None,
+    audio_capture_so: Path | None = None,
 ) -> None:
     out_vendor.parent.mkdir(parents=True, exist_ok=True)
     vendor_etc = oh_package / "vendor/etc"
@@ -402,23 +407,28 @@ def adapt_vendor_image(
                 ]
             )
 
-        # Vendor bridge scripts & optional touchscreen / RTC helpers
+        # Vendor bridge scripts & optional touchscreen / RTC / AudioReach helpers
         bin_files = {
             "/bin/dodge-mounts.sh": (VENDOR_SRC / "dodge-mounts.sh").read_bytes(),
             "/bin/dodge-bridge.sh": (VENDOR_SRC / "dodge-bridge.sh").read_bytes(),
+            "/bin/dodge-android-root.sh": (VENDOR_SRC / "dodge-android-root.sh").read_bytes(),
         }
         if touchd_bin is not None:
             bin_files["/bin/dodge-touchd"] = touchd_bin.read_bytes()
         if clock_bin is not None:
             bin_files["/bin/dodge-clock"] = clock_bin.read_bytes()
+        if audiod_bin is not None:
+            bin_files["/bin/dodge-audiod"] = audiod_bin.read_bytes()
         for path, payload in bin_files.items():
             add_file(path, payload, 0o755, 0, 2000, bin_label)
 
-        # Optional patched Qualcomm DRM display libs & Adreno 830 Turnip Vulkan ICD
+        # Optional patched Qualcomm DRM display libs, Turnip Vulkan ICD, & AudioReach adapters
         optional_libs = {
             "/lib64/libdisplay_composer_vendor.z.so": composer_so,
             "/lib64/passthrough/libdisplay_buffer_vendor.z.so": buffer_so,
             "/lib64/chipsetsdk/libvulkan_freedreno.so": turnip_icd,
+            "/lib64/libaudio_render_adapter.z.so": audio_render_so,
+            "/lib64/libaudio_capture_adapter.z.so": audio_capture_so,
         }
         verified_reads: dict[str, bytes] = {**etc_files, **bin_files}
         for img_path, src_path in optional_libs.items():
@@ -497,6 +507,9 @@ def main() -> int:
     p.add_argument("--buffer-so", type=Path, default=None, help="Optional patched libdisplay_buffer_vendor.z.so")
     p.add_argument("--touchd", type=Path, default=None, help="Optional compiled dodge-touchd ARM64 binary")
     p.add_argument("--clock", type=Path, default=None, help="Optional compiled dodge-clock ARM64 binary")
+    p.add_argument("--audiod", type=Path, default=None, help="Optional compiled dodge-audiod bionic ARM64 binary")
+    p.add_argument("--audio-render-so", type=Path, default=None, help="Optional libaudio_render_adapter.z.so")
+    p.add_argument("--audio-capture-so", type=Path, default=None, help="Optional libaudio_capture_adapter.z.so")
     p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
     p.add_argument("--rfkill-ko", type=Path, default=None, help="Optional GKI-signed rfkill.ko for Wi-Fi")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
@@ -518,6 +531,9 @@ def main() -> int:
         args.turnip_icd,
         args.rfkill_ko,
         args.clock,
+        args.audiod,
+        args.audio_render_so,
+        args.audio_capture_so,
     )
 
     outputs = [sys_out, ven_out]

@@ -161,8 +161,10 @@ class Phase1BootAndSuperTests(unittest.TestCase):
             "model.sh",
             "platform/vendor/dodge-mounts.sh",
             "platform/vendor/dodge-bridge.sh",
+            "platform/vendor/dodge-android-root.sh",
         ):
             subprocess.run(["sh", "-n", str(ROOT / rel)], check=True)
+        subprocess.run(["bash", "-n", str(ROOT / "audio/build-audio.sh")], check=True)
         cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
         self.assertEqual(cfg["jobs"][0]["name"], "pre-init")
         self.assertEqual(cfg["services"][0]["name"], "dodge_bridge")
@@ -282,7 +284,8 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
                 for n in (
                     "composer_host", "allocator_host", "input_user_host",
                     "pin_auth_host", "user_auth_host", "power_host",
-                    "wifi_host", "wpa_host", "hostapd_host", "camera_host",
+                    "audio_host", "wifi_host", "wpa_host", "hostapd_host",
+                    "camera_host",
                 )
             ]
         })
@@ -377,6 +380,65 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         cleaned = json.loads(adapt_images.strip_softpipe_graphic_cfg(sample_gcfg))
         self.assertEqual(cleaned["jobs"][0]["cmds"], ["mkdir /data/system 0771 system system"])
         self.assertEqual(cleaned["services"][0]["name"], "render_service")
+
+    def test_audio_reach_bridge_and_android_chroot(self):
+        self.assertIn("audio_host", adapt_images.REQUIRED_HDI_HOSTS)
+        self.assertIn("android/system", adapt_images.ANDROID_MOUNT_DIRS)
+
+        init_src = (ROOT / "platform/dodge-init.c").read_text()
+        self.assertIn('"android_system"', init_src)
+
+        mounts = (ROOT / "platform/vendor/dodge-mounts.sh").read_text()
+        self.assertIn("mount_dm system       android_system      erofs ro", mounts)
+        self.assertIn("mount -o bind \"$F\" /lib/firmware", mounts)
+        self.assertIn("/vendor/bin/dodge-android-root.sh up", mounts)
+
+        aroot = (ROOT / "platform/vendor/dodge-android-root.sh").read_text()
+        self.assertIn("/apex/com.android.runtime/bin/linker64", aroot)
+        self.assertIn("cp /vendor/bin/dodge-audiod", aroot)
+
+        cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
+        svcs = {s["name"]: s for s in cfg["services"]}
+        for name in ("dodge_pd_mapper", "dodge_adsprpcd", "dodge_audioadsprpcd", "dodge_audiod"):
+            self.assertIn(name, svcs)
+        self.assertIn("LD_PRELOAD=/vendor/lib64/libagm.so", svcs["dodge_audiod"]["path"])
+
+        bridge = (ROOT / "platform/vendor/dodge-bridge.sh").read_text()
+        for tok in (
+            "bring_up_audio()",
+            "frpc-adsprpc.ko",
+            "oplus_audio_aw882xx.ko",
+            "swr_dmic_dlkm.ko",
+            "machine_dlkm.ko",
+            "/sys/class/remoteproc/remoteproc0/state",
+            "/dev/dodge_audio.sock",
+        ):
+            self.assertIn(tok, bridge)
+
+        proto = (ROOT / "audio/dodge_audio_proto.h").read_text()
+        self.assertIn('"/dev/dodge_audio.sock"', proto)
+        self.assertIn("DODGE_AUDIO_RATE        48000u", proto)
+
+        audiod = (ROOT / "audio/dodge-audiod.c").read_text()
+        for tok in (
+            '"MI2S-LPAIF-RX-SECONDARY"',
+            '"CODEC_DMA-LPAIF_RXTX-TX-3"',
+            "0xA100000Eu",
+            "0xAC000002u",
+            "0xC0000019u",
+            "configure_mfc(",
+            "aw_dev_0_switch",
+            "aw_dev_1_switch",
+        ):
+            self.assertIn(tok, audiod)
+
+        render = (ROOT / "audio/dodge_audio_render.c").read_text()
+        capture = (ROOT / "audio/dodge_audio_capture.c").read_text()
+        for sym in ("AudioBindService", "AudioCloseService", "AudioGetAllCardInfo"):
+            self.assertIn(sym, render)
+            self.assertIn(sym, capture)
+        self.assertIn("AudioInterfaceLibModeRender", render)
+        self.assertIn("AudioInterfaceLibModeCapture", capture)
 
     @unittest.skipUnless(INSPECT_BIN.is_file(), "requires built inspect-dodge")
     def test_inspect_dodge_forwards_cmdline_module_params(self):

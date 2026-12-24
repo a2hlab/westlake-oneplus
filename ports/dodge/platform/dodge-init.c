@@ -133,7 +133,8 @@ static struct volume volumes[] = {
     {"ohroot",      "ohroot",      false, true,  0, 0, {{0}}},
     {"ohvendor",    "ohvendor",    false, true,  0, 0, {{0}}},
     {"ohdata",      "ohdata",      true,  false, 0, 0, {{0}}},
-    /* Stock Android vendor/dlkm partitions (read-only, multi-extent EROFS/ext4). */
+    /* Stock Android system/vendor/dlkm partitions (read-only, multi-extent EROFS/ext4). */
+    {"system",      "android_system",      false, false, 0, 0, {{0}}},
     {"vendor",      "android_vendor",      false, false, 0, 0, {{0}}},
     {"odm",         "android_odm",         false, false, 0, 0, {{0}}},
     {"system_dlkm", "android_system_dlkm", false, false, 0, 0, {{0}}},

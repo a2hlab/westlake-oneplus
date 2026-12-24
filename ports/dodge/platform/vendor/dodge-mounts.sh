@@ -4,6 +4,7 @@
 #
 # Logical partitions are multi-extent inside super (slot B) and pre-mapped by
 # dodge-init via Linux Device-Mapper under /dev/block/mapper/:
+#   /dev/block/mapper/android_system       -> /vendor/android/system       (erofs, ro)
 #   /dev/block/mapper/android_vendor       -> /vendor/android/vendor       (erofs, ro)
 #   /dev/block/mapper/android_odm          -> /vendor/android/odm          (erofs, ro)
 #   /dev/block/mapper/android_system_dlkm  -> /vendor/android/system_dlkm  (erofs, ro)
@@ -58,6 +59,7 @@ mount_dm() {
     mount -t "$3" -o "$4" "$MAP/$2" "$A/$1" || { log "mount $1 ($3) failed"; return 1; }
 }
 
+mount_dm system       android_system      erofs ro
 mount_dm vendor       android_vendor      erofs ro
 mount_dm odm          android_odm         erofs ro
 mount_dm system_dlkm  android_system_dlkm erofs ro
@@ -104,6 +106,17 @@ fi
 
 if [ -w /sys/module/firmware_class/parameters/path ]; then
     echo -n "$F" > /sys/module/firmware_class/parameters/path
+fi
+
+# Expose unified firmware directory at /lib/firmware so stock /system/bin/pd-mapper
+# discovers adspr.jsn/adsps.jsn/adspua.jsn/battmgr.jsn for ADSP protection domains.
+if [ -d /lib/firmware ] && ! grep -q " /lib/firmware " /proc/mounts; then
+    mount -o bind "$F" /lib/firmware 2> /dev/null || log "bind /lib/firmware failed"
+fi
+
+# Prepare read-only Android chroot for FastRPC (adsprpcd/audioadsprpcd) and dodge-audiod.
+if [ -x /vendor/bin/dodge-android-root.sh ] && [ -d "$A/system/system/bin" ]; then
+    /vendor/bin/dodge-android-root.sh up || log "dodge-android-root up failed"
 fi
 
 # Switch CPU governor from bootloader 'performance' default to schedutil to avoid overheating.

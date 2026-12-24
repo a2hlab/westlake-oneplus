@@ -9,7 +9,7 @@ All commands below assume you run them from `ports/dodge/`.
 | Subsystem | Status | Notes |
 |---|---|---|
 | Kernel (GKI `6.6.118-android15-8`) | **Working** | [`kernel/0001-ohos-ipc-and-logging-6.6.patch`](kernel/0001-ohos-ipc-and-logging-6.6.patch) preserves **0/9,098 KMI symbol diffs** against exact Google CI build `15863337` (`android15-6.6-2026-01_r37`); all 600 stock Android modules load cleanly, exposing `/dev/access_token_id`, `/dev/bbox`, and `/dev/binderfs/*`. |
-| First-stage boot (`boot_b` + `init_boot_b`) | **Working** | [`platform/dodge-init.c`](platform/dodge-init.c) loads `vendor_boot` `/lib/modules/modules.load.recovery` (505 modules) **with `/proc/cmdline` `<mod>.<param>=<val>` forwarding** to `finit_module()`, parses multi-extent LP v10.2 `super` metadata (slot B), maps 7 Device-Mapper volumes (`ohroot`, `ohvendor`, `ohdata`, `android_vendor`, `android_odm`, `android_system_dlkm`, `android_vendor_dlkm`), switches `a600000.ssusb` to `peripheral`, and execs `/bin/init_early`. |
+| First-stage boot (`boot_b` + `init_boot_b`) | **Working** | [`platform/dodge-init.c`](platform/dodge-init.c) loads `vendor_boot` `/lib/modules/modules.load.recovery` (505 modules) **with `/proc/cmdline` `<mod>.<param>=<val>` forwarding** to `finit_module()`, parses multi-extent LP v10.2 `super` metadata (slot B), maps 8 Device-Mapper volumes (`ohroot`, `ohvendor`, `ohdata`, `android_system`, `android_vendor`, `android_odm`, `android_system_dlkm`, `android_vendor_dlkm`), switches `a600000.ssusb` to `peripheral`, and execs `/bin/init_early`. |
 | USB & root `hdc` | **Working** | Enumerates on `a600000.dwc3` in ~17 s; permanent wake-lock & `/sys/power/state` read-only guard in [`platform/vendor/dodge-bridge.sh`](platform/vendor/dodge-bridge.sh) keeps USB/HDC stable indefinitely. |
 | Display (BOE X2 LTPO OLED) | **Working** | Real `qcom,mdss_dsi_panel_AA569_P_3_A0019_dsc_cmd` active at **1440×3168 @ 120 Hz** (hardware VSync locked at `8.24 ms`, backlight via `panel0-backlight`, `71 mm × 158 mm`). Uses [`0009-dodge-dsi-primary-connector.patch`](platform/0009-dodge-dsi-primary-connector.patch), [`0010-dodge-gbm-mmap-dumb-fallback.patch`](platform/0010-dodge-gbm-mmap-dumb-fallback.patch), and [`0011-dodge-sde-spr-init.patch`](platform/0011-dodge-sde-spr-init.patch) (pins DSPP-capable `crtc-0` and programs SM8750 `SDE_SPR_INIT_CFG_V2` for 4:2:2 Pentile AP-SPR natural color output). |
 | OpenHarmony 7.0 Desktop & Apps | **Working** | `render_service`, `composer_host`, `allocator_host`, `foundation`, `accountmgr` (user 100 active), `com.ohos.sceneboard` lock screen + home screen, and native OpenHarmony HAPs run hardware-accelerated at 1440×3168 via **Mesa Zink + Turnip Adreno 830 (`msm_kgsl.ko`)**. |
@@ -18,11 +18,12 @@ All commands below assume you run them from `ports/dodge/`.
 | Thermal / CPU Governor | **Working** | `dodge-mounts.sh` switches `cpufreq` from bootloader `performance` default to `schedutil`, keeping temperatures low under desktop and app load. |
 | Wi-Fi (FastConnect 7900 / WCN7851) | **Working** | PCIe `cnss2.ko` (`peach_v2`, `regdb.bin` + `bdwlan.b0e`) + GKI-signed `rfkill.ko` + `cfg80211.ko` + `ipam.ko` + `qca_cld3_peach_v2.ko` bring up `wlan0` / `p2p0` / `wifi-aware0` without needing the modem or `cnss-daemon`; `wifi_host`, `wpa_host`, `hostapd_host`, and `wifi_manager_service` scan 2.4/5/6 GHz networks directly in OpenHarmony Settings. |
 | Persistent RTC / Wall Clock | **Working** | [`platform/dodge-clock.c`](platform/dodge-clock.c) restores `CLOCK_REALTIME` in `pre-init` from PMIC `rtc-pm8xxx` (`/sys/class/rtc/rtc0/since_epoch`) + `/data/vendor/time/ats_2` and watches `TFD_TIMER_CANCEL_ON_SET` as `uid=time` to persist NTP/Settings updates across reboots. |
-| Audio / Bluetooth | **Planned** | Kernel bring-up verified for ADSP (`remoteproc0`) + `pd-mapper` + `sun-mtp-snd-card` (44 DAI links, dual `aw882xx` PAs, `wcd939x`), and `btpower` (`/dev/btpower`) + `/dev/ttyHS0` (`TIOCPMGET=0x54ED`). Userspace AudioReach/AGM playback bridge and WCN7851 Peach (`PeriPatchDLManager` + TMEL + BT) vendor HAL remain planned; `audio_server` stays stopped until AudioReach is bridged. |
+| Audio (ADSP + AudioReach + Dual `aw882xx` PAs + WCD939x Mics) | **Working** | Cold-boot brings up ADSP (`remoteproc0`), `pd-mapper`, FastRPC `adsprpcd`/`audioadsprpcd` in a read-only Android chroot ([`dodge-android-root.sh`](platform/vendor/dodge-android-root.sh)), `sun-mtp-snd-card` (44 DAI links, dual Awinic `aw882xx` `0x2308` stereo smart PAs on `MI2S-LPAIF-RX-SECONDARY`, WCD939x analog mics on `CODEC_DMA-LPAIF_RXTX-TX-3`), and in-process AudioReach daemon [`audio/dodge-audiod.c`](audio/dodge-audiod.c) (`LD_PRELOAD=/vendor/lib64/libagm.so`, `PCM_LL_PLAYBACK` + `DEVICEPP_RX_AUDIO_MBDRC` + Device MFC `0xC0000019` 32-bit config) in ~2.8 s. OpenHarmony `audio_host` + `audio_server` bridge over `/dev/dodge_audio.sock` via [`dodge_audio_render.c`](audio/dodge_audio_render.c) and [`dodge_audio_capture.c`](audio/dodge_audio_capture.c); verified audible stereo speaker playback + acoustic mic loopback (`-7.6 dBFS` @ 1 kHz, `-30.5 dBFS` @ 440 Hz, `+70 dB` SNR). |
+| Bluetooth | **Planned** | Kernel bring-up verified for `btpower` (`/dev/btpower`) + `/dev/ttyHS0` (`TIOCPMGET=0x54ED`). WCN7851 Peach (`PeriPatchDLManager` + TMEL + BT) vendor HAL remains planned. |
 
 ## Known issues
 
-- **YouTube / web video playback stalls:** Wi-Fi connectivity and web browsing work, but YouTube videos do not load/play yet. Likely tied to `audio_server` currently being stopped (no SM8750 ADSP/ALSA audio sink for A/V clock sync) and/or SM8750 hardware video decode (`av_codec_service`) / WebView media pipeline bring-up. Tracked for follow-up once Audio/ADSP bring-up lands.
+- **YouTube / web video playback stalls:** Wi-Fi connectivity, web browsing, and SM8750 AudioReach stereo playback work, but YouTube inside OctoSense does not load the detailed video page / play videos yet. Tracked for follow-up on the WebView / SM8750 hardware video decode (`av_codec_service`) pipeline.
 
 ## Key differences from OnePlus Nord N30 (`ports/larry`)
 
@@ -37,6 +38,7 @@ All commands below assume you run them from `ports/dodge/`.
 6. **Synaptics S3910 zero-range input axes:** Stock `touchpanel` reports `[0..0]` for `ABS_PRESSURE`, `ABS_MT_WIDTH_MAJOR`, `ABS_MT_TOOL_TYPE`, and `ABS_MT_PRESSURE`, causing libinput to skip it. [`platform/dodge-touchd.c`](platform/dodge-touchd.c) grabs `touchpanel` and re-emits clean protocol-B multitouch events through `/dev/uinput` (and forwards `notify_panel_blank=1` on DPMS resume). An out-of-tree kernel source patch is also included at [`kernel/0002-synaptics-tcm-axis-ranges.patch`](kernel/0002-synaptics-tcm-axis-ranges.patch).
 7. **SM8750 PCIe Wi-Fi 7 (`WCN7851` / `peach_v2`) & GKI `rfkill.ko`:** Because `CONFIG_MODULE_SIG_PROTECT=y` rejects Google-signed `system_dlkm/rfkill.ko` (`rfkill_alloc` is a protected symbol), `adapt_images.py --rfkill-ko` installs the `rfkill.ko` signed by our own GKI build into `/vendor/lib/modules/rfkill.ko`. `dodge-mounts.sh` merges `odm/etc/wifi/peach` (`regdb.bin`, `bdwlan.b0e`) with `firmware_mnt/image/peach` (`amss20.bin`) and symlinks `WCNSS_qcom_cfg.ini`; `dodge-bridge.sh` loads `cnss2.ko`, triggers `/sys/kernel/cnss/fs_ready`, loads `rfkill`/`cfg80211`/`ipam`/`qca_cld3_peach_v2`, and brings up `wlan0` for `wifi_host`/`wpa_host`/`wifi_manager_service`.
 8. **Pre-init `/dev/access_token_id` race, `syncexec`, & A/B slot retry counter:** On SM8750, OpenHarmony `init` can fork `boot`-mode services (`samgr`, `appspawn`) a few milliseconds before `ueventd` creates `/dev/access_token_id`, leaving `samgr` without a native AccessToken (`callingTokenId=5555`) so `SAFWK` rejects dynamic multi-SA loading (`WifiScan` / `DhcpClient`) and `device_manager` fails permission checks. `init.dodge.cfg` waits synchronously for `/dev/access_token_id` and `/dev/bbox` in `pre-init` and reloads native tokens, while `dodge_bridge.cfg` uses `syncexec` for `dodge-mounts.sh` so `/vendor/android/*` and `/dev/kgsl-3d0` are ready before `mksandbox` and `dodge-bridge.sh`. `dodge-bridge.sh` also runs `post_boot_setup` after settling past 40 s to apply OLED brightness/timeout and guard `StorageDaemon` / `OsAccount 100`. Because OpenHarmony does not invoke Android `bootctl`, ABL decrements `slot-retry-count:b` on every reboot; run `fastboot set_active b` (included in `flash_dodge.py --phase boot`) to refresh it back to `7`.
+9. **SM8750 AudioReach without Binder/HIDL + Device MFC (`0xC0000019`):** Qualcomm AudioReach (`sun-mtp-snd-card`) routes audio through ADSP SPF graphs configured via `libagm.so` + TinyALSA plugin card 100 rather than direct ALSA PCMs. Loading `frpc-adsprpc.ko` and the SM8750 audio DLKMs before starting `pd-mapper`, `adsprpcd`, `audioadsprpcd`, and `remoteproc0` lets ADSP `audio_pd` load its dynamic DSP modules from `/vendor/dsp/adsp/`. Running [`audio/dodge-audiod.c`](audio/dodge-audiod.c) inside the read-only Android chroot with `LD_PRELOAD=/vendor/lib64/libagm.so` places `libagm.so` in bionic's global symbol group so `libagm_mixer_plugin.so` and `libagm_pcm_plugin.so` resolve `agm_*` directly in-process instead of calling binder-backed `libagmclient.so`. In the `PCM_LL_PLAYBACK` + `DEVICEPP_RX_AUDIO_MBDRC` (`0xA100000E` + `0xAC000002`, `ikv=1`) ACDB graph, `configure_mfc()` MUST be called on the Device MFC module (`tag 0xC0000019`, `48000 Hz / 2 ch / 32-bit`) right after `connect_agm_audio_intf_to_stream()` so audio reaches `MI2S-LPAIF-RX-SECONDARY` and engages both `aw882xx` Class-D smart PAs (`reg:0x01=0x0311`/`0x2311`). OpenHarmony's `audio_host` (`libaudio_primary_impl_vendor.z.so`) streams PCM over `/dev/dodge_audio.sock` through our minimal 4-symbol [`dodge_audio_render.c`](audio/dodge_audio_render.c) and [`dodge_audio_capture.c`](audio/dodge_audio_capture.c) adapters.
 
 ## Layout
 
@@ -53,6 +55,12 @@ ports/dodge/
     ohos-dodge.fragment                   Kconfig fragment for GKI build
     manifest_15863337.xml                 Exact Google CI build 15863337 manifest
     build-dodge-kernel.sh                 Reproducible GKI + KMI-verified kernel build script
+  audio/
+    dodge_audio_proto.h           Unix socket IPC protocol (/dev/dodge_audio.sock)
+    dodge-audiod.c                In-process AudioReach/AGM daemon (runs in read-only Android chroot)
+    dodge_audio_render.c          OpenHarmony 7.0 libaudio_render_adapter.z.so (stereo speaker playback)
+    dodge_audio_capture.c         OpenHarmony 7.0 libaudio_capture_adapter.z.so (WCD939x mic capture)
+    build-audio.sh                Builds dodge-audiod + render/capture adapters with OHOS native Clang
   platform/
     dodge-init.c                  PID 1 first-stage init (modules + cmdline params + LP DM + binderfs + USB)
     dodge-probe.c                 90 s self-returning USB-ACM diagnostic init for bring-up
@@ -68,9 +76,9 @@ ports/dodge/
     adapt_images.py               Adapts fajita system.img & vendor.img for dodge
     super_plan.py                 Offline super partition space planner
     flash_dodge.py                Guarded fastboot/fastbootd flasher (never touches protected partitions)
-    vendor/                       dodge_bridge.cfg, dodge-bridge.sh, dodge-mounts.sh
+    vendor/                       dodge_bridge.cfg, dodge-bridge.sh, dodge-mounts.sh, dodge-android-root.sh
   inventory.py, capture.py, inspect_boot.py, layout.py, kernel_inputs.py, backup_calibration.py
-  test_*.py                       48+ offline unit tests
+  test_*.py                       49+ offline unit tests
 ```
 
 ## Build overview
@@ -91,13 +99,14 @@ ports/dodge/
      --extra-patch platform/0011-dodge-sde-spr-init.patch \
      --out ./out/display-libs
    ```
-5. **Build first-stage `init-dodge` and `dodge-touchd`** (requires OpenHarmony native Clang SDK):
+5. **Build first-stage helpers and AudioReach bridge** (requires OpenHarmony native Clang SDK, plus stock `libc.so`/`libdl.so`/`libagm.so`/`libagmmixer.so`/`libtinyalsa.so` pulled from slot B for `dodge-audiod`):
    ```sh
    OHOS_NATIVE_SDK=/path/to/ohos-sdk/native bash platform/build-first-stage.sh
+   OHOS_NDK=/path/to/ohos-sdk/native BIONIC_LIB_DIR=/path/to/bionic_libs bash audio/build-audio.sh
    ```
-6. **Adapt images & pack Boot v4 pair:** use `platform/adapt_images.py` and `platform/build_boot_v4.py`, then flash slot B (`ohroot_b`, `ohvendor_b`, `ohdata_b`, `boot_b`, `init_boot_b`) via `fastbootd` / `fastboot` (remember: entering `fastbootd` requires stock `init_boot_b.img` flashed temporarily in `init_boot_b`, then restoring `init_boot-oh7-dodge.img` in bootloader before rebooting).
+6. **Adapt images & pack Boot v4 pair:** use `platform/adapt_images.py` (passing `--audiod`, `--audio-render-so`, `--audio-capture-so` alongside the display/touch/clock/Turnip/rfkill outputs) and `platform/build_boot_v4.py`, then flash slot B (`ohroot_b`, `ohvendor_b`, `ohdata_b`, `boot_b`, `init_boot_b`) via `fastbootd` / `fastboot` (remember: entering `fastbootd` requires stock `init_boot_b.img` flashed temporarily in `init_boot_b`, then restoring `init_boot-oh7-dodge.img` in bootloader before rebooting).
 
-> **Slot safety:** On `CPH2653EEA` with `slot-unbootable:a: yes`, **never** switch active slot to A, and never modify `persist`, `modemst1`, `modemst2`, `fsg`, `odm_b`, `vendor_b`, `vendor_dlkm_b`, `system_dlkm_b`, `recovery_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta*`, or `userdata`.
+> **Slot safety:** On `CPH2653EEA` with `slot-unbootable:a: yes`, **never** switch active slot to A, and never modify `persist`, `modemst1`, `modemst2`, `fsg`, `system_b`, `odm_b`, `vendor_b`, `vendor_dlkm_b`, `system_dlkm_b`, `recovery_b`, `vendor_boot_b`, `dtbo_b`, `vbmeta*`, or `userdata`.
 
 ## Local verification
 

@@ -47,6 +47,93 @@ no_wifi() {
     service_control stop wifi_manager_service > /dev/null 2>&1 || true
 }
 
+bring_up_audio() {
+    # Bring up SM8750 ADSP (remoteproc0 / adsp.mdt), FastRPC audio_pd loaders,
+    # sun-mtp-snd-card (44 DAI links, dual Awinic aw882xx smart PAs, WCD939x mics),
+    # and the AudioReach bridge daemon dodge-audiod.
+    #
+    # CRITICAL: audio DLKMs MUST be loaded BEFORE pd-mapper + remoteproc0 start
+    # so q6_notifier_dlkm / gpr_dlkm receive the initial Q6 UP indication.
+    M=/vendor/android/vendor_dlkm/lib/modules
+    n=0
+    while [ ! -f "$M/machine_dlkm.ko" ] && [ "$n" -lt 100 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ ! -f "$M/machine_dlkm.ko" ] || [ ! -x /vendor/android/system/data/local/tmp/dodge-audiod ]; then
+        log "missing SM8750 audio modules or dodge-audiod"
+        return 1
+    fi
+
+    for mod in \
+        frpc-adsprpc.ko \
+        oplus_mm_kevent.ko oplus_mm_kevent_fb.ko \
+        q6_pdr_dlkm.ko q6_notifier_dlkm.ko snd_event_dlkm.ko gpr_dlkm.ko \
+        spf_core_dlkm.ko adsp_loader_dlkm.ko oplus_audio_daemon.ko audio_prm_dlkm.ko \
+        audpkt_ion_dlkm.ko audio_pkt_dlkm.ko q6_dlkm.ko stub_dlkm.ko pinctrl_lpi_dlkm.ko \
+        wcd_core_dlkm.ko swr_dlkm.ko swr_ctrl_dlkm.ko swr_haptics_dlkm.ko \
+        lpass_cdc_dlkm.ko lpass_cdc_rx_macro_dlkm.ko lpass_cdc_tx_macro_dlkm.ko \
+        lpass_cdc_va_macro_dlkm.ko lpass_cdc_wsa_macro_dlkm.ko lpass_cdc_wsa2_macro_dlkm.ko \
+        wcd9xxx_dlkm.ko mbhc_dlkm.ko \
+        sdca_registers_dlkm.ko wcd9378_slave_dlkm.ko wcd9378_dlkm.ko \
+        wcd938x_slave_dlkm.ko wcd938x_dlkm.ko \
+        wcd939x_slave_dlkm.ko wcd939x_dlkm.ko swr_dmic_dlkm.ko \
+        wsa883x_dlkm.ko wsa884x_dlkm.ko \
+        oplus_audio_pa_manager.ko oplus_audio_sipa.ko oplus_audio_extend.ko \
+        oplus_audio_aw882xx.ko \
+        btpower.ko btfmcodec.ko bt_fm_swr.ko btfm_slim_codec.ko lpass_bt_swr_dlkm.ko \
+        hdmi_dlkm.ko \
+        machine_dlkm.ko; do
+        [ -f "$M/$mod" ] && insmod "$M/$mod" 2> /dev/null || true
+    done
+
+    start_svc() {
+        svc="$1"; proc="$2"; k=0
+        while [ "$k" -lt 50 ]; do
+            pidof "$proc" > /dev/null 2>&1 && return 0
+            service_control start "$svc" > /dev/null 2>&1 || true
+            sleep 0.2
+            k=$((k + 1))
+        done
+        pidof "$proc" > /dev/null 2>&1
+    }
+
+    start_svc dodge_pd_mapper pd-mapper || log "dodge_pd_mapper failed to start"
+    start_svc dodge_adsprpcd adsprpcd || log "dodge_adsprpcd failed to start"
+    start_svc dodge_audioadsprpcd audioadsprpcd || log "dodge_audioadsprpcd failed to start"
+    sleep 0.5
+
+    if [ -w /sys/class/remoteproc/remoteproc0/state ]; then
+        state=$(cat /sys/class/remoteproc/remoteproc0/state 2> /dev/null)
+        if [ "$state" != "running" ]; then
+            echo start > /sys/class/remoteproc/remoteproc0/state 2> /dev/null || true
+        fi
+    fi
+
+    n=0
+    while [ ! -e /proc/asound/card0/id ] && [ "$n" -lt 100 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ ! -e /proc/asound/card0/id ]; then
+        log "sun-mtp-snd-card did not register within 10 s"
+        return 1
+    fi
+
+    start_svc dodge_audiod dodge-audiod || log "dodge_audiod failed to start"
+    n=0
+    while [ ! -S /dev/dodge_audio.sock ] && [ "$n" -lt 100 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ -S /dev/dodge_audio.sock ]; then
+        log "SM8750 audio ready: $(cat /proc/asound/card0/id 2> /dev/null) + dodge-audiod"
+        return 0
+    fi
+    log "dodge-audiod socket did not appear within 10 s"
+    return 1
+}
+
 bring_up_wifi() {
     # Bring up Qualcomm FastConnect 7900 (WCN7851 / peach_v2) PCIe Wi-Fi 7 driver.
     # cnss2 loads peach/amss20.bin, peach/regdb.bin, and peach/bdwlan.b0e in-kernel
@@ -167,7 +254,11 @@ if [ -e /data/dodge-skip-gpu ] && [ -c /dev/kgsl-3d0 ]; then
     log "/data/dodge-skip-gpu active: GPU closed"
 fi
 
-if [ ! -e /proc/asound/card0/id ]; then
+AUDIO_PID=""
+if [ ! -e "$SKIP" ] && [ ! -e /data/dodge-skip-audio ]; then
+    bring_up_audio &
+    AUDIO_PID=$!
+else
     no_sound &
 fi
 WIFI_PID=""
@@ -179,6 +270,10 @@ else
 fi
 
 settled
+[ -n "$AUDIO_PID" ] && wait "$AUDIO_PID" || true
+if [ ! -S /dev/dodge_audio.sock ]; then
+    no_sound &
+fi
 [ -n "$WIFI_PID" ] && wait "$WIFI_PID" || true
 if [ ! -d /sys/class/net/wlan0 ]; then
     no_wifi &
