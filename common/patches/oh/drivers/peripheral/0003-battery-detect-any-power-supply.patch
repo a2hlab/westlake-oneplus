@@ -1,0 +1,247 @@
+OpenHarmony's battery HDI (PowerSupplyProvider) only checks two hardcoded sysfs
+paths at startup (/sys/class/power_supply/battery and /sys/class/power_supply/Battery)
+and otherwise permanently falls back to mock files under /data/service/el0/battery
+(11%, 4123456 uV, 22.2 C). That breaks real battery reporting on two classes of
+phones:
+
+1. Devices whose Linux power_supply fuel gauge is not literally named "battery"
+   (such as OnePlus 6 / 6T's bq27xxx_battery_i2c -> /sys/class/power_supply/bq27411-0
+   with type="Battery"): InitBatteryPath() never saw it, and TraversalNode() did not
+   prioritize Battery-typed nodes ahead of charger nodes or exclude them from
+   GetPluggedTypeName()'s charger list.
+2. Devices whose power_supply node probes after power_host starts (such as OnePlus 13's
+   oplus_chg_v2 over qti_pmic_glink after ADSP boots): power_host locked onto the mock
+   files permanently even after SUBSYSTEM=power_supply uevents arrived.
+
+Fix all three in PowerSupplyProvider (applies cleanly to both OH 6.1 and OH 7.0):
+- FindSystemBatteryNode(): check battery/Battery first, then scan /sys/class/power_supply
+  for any node whose type file is "Battery".
+- TraversalNode() & CheckSubfolderNode(): prioritize Battery-typed nodes ahead of
+  chargers and remove them from nodeNames_ so GetPluggedTypeName() only polls chargers.
+- InitPowerSupplySysfsLocked() & RefreshRealPowerSupply(): make re-initialization clear
+  cached FDs/node lists cleanly, and automatically upgrade from the mock fallback to
+  /sys/class/power_supply as soon as a real Battery node appears.
+
+diff --git a/battery/interfaces/hdi_service/include/power_supply_provider.h b/battery/interfaces/hdi_service/include/power_supply_provider.h
+index e7eb729..57c0918 100644
+--- a/battery/interfaces/hdi_service/include/power_supply_provider.h
++++ b/battery/interfaces/hdi_service/include/power_supply_provider.h
+@@ -16,6 +16,7 @@
+ #ifndef POWER_SUPPLY_PROVIDER_H
+ #define POWER_SUPPLY_PROVIDER_H
+ 
++#include <atomic>
+ #include <cstdio>
+ #include <cstring>
+ #include <climits>
+@@ -141,6 +142,8 @@ private:
+ 
+     void TraversalNode();
+     void CheckSubfolderNode(const std::string& path);
++    int32_t InitPowerSupplySysfsLocked();
++    void RefreshRealPowerSupply();
+     void FormatPath(std::string& path, size_t size, const char* format, const char* basePath, const char* name) const;
+     void FormatSysfsPaths();
+     int32_t ReadSysfsFile(const char* path, char* buf, size_t size);
+@@ -160,6 +163,8 @@ private:
+     std::vector<std::string> nodeNames_;
+     std::map<std::string, std::string> nodeNamePathMap_;
+     std::map<std::string, int32_t> nodeCacheFiles_;
++    std::mutex initMutex_;
++    std::atomic<bool> usingMockPath_{false};
+     std::string path_;
+     int32_t index_;
+     std::mutex mutex_;
+diff --git a/battery/interfaces/hdi_service/src/power_supply_provider.cpp b/battery/interfaces/hdi_service/src/power_supply_provider.cpp
+index 9fea0af..7ee204b 100644
+--- a/battery/interfaces/hdi_service/src/power_supply_provider.cpp
++++ b/battery/interfaces/hdi_service/src/power_supply_provider.cpp
+@@ -56,6 +56,53 @@ const std::string BATTERY_KEY_CURRENT_AVERAGE = "POWER_SUPPLY_CURRENT_AVERAGE=";
+ const std::string BATTERY_KEY_CURRENT_NOW = "POWER_SUPPLY_CURRENT_NOW=";
+ const std::string INVALID_STRING_VALUE = "invalid";
+ const std::string BATTERY_NODE_PATH = "battery";
++
++bool IsBatteryTypeNode(const std::string& basePath, const std::string& nodeName)
++{
++    std::string typePath = basePath + "/" + nodeName + "/type";
++    std::ifstream stream(typePath);
++    if (!stream.is_open()) {
++        return false;
++    }
++    std::string value;
++    std::getline(stream, value);
++    while (!value.empty() && (value.back() == '\r' || value.back() == '\n' || value.back() == ' ')) {
++        value.pop_back();
++    }
++    return value == POWER_SUPPLY_BATTERY;
++}
++
++bool FindSystemBatteryNode(const std::string& basePath, std::string& foundNode)
++{
++    if (access((basePath + "/" + BATTERY_NODE_PATH).c_str(), F_OK) == 0) {
++        foundNode = BATTERY_NODE_PATH;
++        return true;
++    }
++    if (access((basePath + "/" + POWER_SUPPLY_BATTERY).c_str(), F_OK) == 0) {
++        foundNode = POWER_SUPPLY_BATTERY;
++        return true;
++    }
++    DIR* dir = opendir(basePath.c_str());
++    if (dir == nullptr) {
++        return false;
++    }
++    struct dirent* entry = nullptr;
++    while ((entry = readdir(dir)) != nullptr) {
++        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) {
++            continue;
++        }
++        if (entry->d_type != DT_DIR && entry->d_type != DT_LNK && entry->d_type != DT_UNKNOWN) {
++            continue;
++        }
++        if (IsBatteryTypeNode(basePath, entry->d_name)) {
++            foundNode = entry->d_name;
++            closedir(dir);
++            return true;
++        }
++    }
++    closedir(dir);
++    return false;
++}
+ }
+ 
+ BatterydInfo g_batteryInfo;
+@@ -454,6 +501,7 @@ int32_t PowerSupplyProvider::ParsePluggedMaxVoltage(int32_t* maxVoltage)
+ 
+ void PowerSupplyProvider::UpdateInfoByReadSysFile(struct BatterydInfo* info)
+ {
++    RefreshRealPowerSupply();
+     ParseCapacity(&info->capacity_);
+     ParseVoltage(&info->voltage_);
+     ParseTemperature(&info->temperature_);
+@@ -551,7 +599,9 @@ void PowerSupplyProvider::SetSysFilePath(const std::string& path)
+         BATTERY_HILOGI(FEATURE_BATT_INFO, "path is empty");
+         return;
+     }
++    std::lock_guard<std::mutex> lock(initMutex_);
+     path_ = path;
++    usingMockPath_.store(path == MOCK_POWER_SUPPLY_BASE_PATH, std::memory_order_release);
+ }
+ 
+ void PowerSupplyProvider::CreateFile(const std::string& path, const std::string& content)
+@@ -571,28 +621,62 @@ void PowerSupplyProvider::CreateFile(const std::string& path, const std::string&
+ 
+ void PowerSupplyProvider::InitBatteryPath()
+ {
+-    std::string sysLowercaseBatteryPath = "/sys/class/power_supply/battery";
+-
+-    if (access(sysLowercaseBatteryPath.c_str(), F_OK) == 0) {
+-        BATTERY_HILOGI(FEATURE_BATT_INFO, "system battery path is exist");
++    std::lock_guard<std::mutex> lock(initMutex_);
++    std::string batteryNode;
++    if (FindSystemBatteryNode(POWER_SUPPLY_BASE_PATH, batteryNode)) {
++        BATTERY_HILOGI(FEATURE_BATT_INFO, "system battery path is exist: %{public}s", batteryNode.c_str());
++        path_ = POWER_SUPPLY_BASE_PATH;
++        usingMockPath_.store(false, std::memory_order_release);
+         return;
+-    } else {
+-        std::string sysCapitalBatteryPath = "/sys/class/power_supply/Battery";
+-        if (access(sysCapitalBatteryPath.c_str(), F_OK) == 0) {
+-            BATTERY_HILOGI(FEATURE_BATT_INFO, "system Battery path is exist");
+-            return;
+-        }
+-        InitDefaultSysfs();
+     }
++    InitDefaultSysfs();
++    usingMockPath_.store(true, std::memory_order_release);
+     InitChargerSysfs();
+ }
+ 
++void PowerSupplyProvider::RefreshRealPowerSupply()
++{
++    if (!usingMockPath_.load(std::memory_order_acquire)) {
++        return;
++    }
++    std::lock_guard<std::mutex> lock(initMutex_);
++    if (!usingMockPath_.load(std::memory_order_relaxed)) {
++        return;
++    }
++    std::string batteryNode;
++    if (!FindSystemBatteryNode(POWER_SUPPLY_BASE_PATH, batteryNode)) {
++        return;
++    }
++    BATTERY_HILOGI(FEATURE_BATT_INFO,
++        "real power_supply battery node appeared (%{public}s); switching from mock path",
++        batteryNode.c_str());
++    path_ = POWER_SUPPLY_BASE_PATH;
++    if (InitPowerSupplySysfsLocked() == HDF_SUCCESS) {
++        usingMockPath_.store(false, std::memory_order_release);
++    }
++}
++
+ int32_t PowerSupplyProvider::InitPowerSupplySysfs()
++{
++    std::lock_guard<std::mutex> lock(initMutex_);
++    return InitPowerSupplySysfsLocked();
++}
++
++int32_t PowerSupplyProvider::InitPowerSupplySysfsLocked()
+ {
+     DIR* dir = nullptr;
+     struct dirent* entry = nullptr;
+     index_ = 0;
+ 
++    {
++        std::lock_guard<std::mutex> lock(mutex_);
++        for (auto& item : nodeCacheFiles_) {
++            fdsan_close_with_tag(item.second, DRIVERS_PERIPHERAL_BATTERY_FDSAN_TAG);
++        }
++        nodeCacheFiles_.clear();
++    }
++    nodeNames_.clear();
++
+     dir = opendir(path_.c_str());
+     if (dir == nullptr) {
+         BATTERY_HILOGE(FEATURE_BATT_INFO, "cannot open path_");
+@@ -688,6 +772,16 @@ void PowerSupplyProvider::TraversalNode()
+         }
+     }
+ 
++    iter = nodeNames_.begin();
++    while (iter != nodeNames_.end()) {
++        if (IsBatteryTypeNode(path_, *iter)) {
++            CheckSubfolderNode(*iter);
++            iter = nodeNames_.erase(iter);
++        } else {
++            iter++;
++        }
++    }
++
+     for (auto& nodeName : nodeNames_) {
+         CheckSubfolderNode(nodeName);
+     }
+@@ -708,6 +802,8 @@ void PowerSupplyProvider::CheckSubfolderNode(const std::string& path)
+         return;
+     }
+ 
++    bool isBatteryNode = (strcasecmp(path.c_str(), BATTERY_NODE_PATH.c_str()) == 0) ||
++        IsBatteryTypeNode(path_, path);
+     while (true) {
+         entry = readdir(dir);
+         if (entry == nullptr) {
+@@ -723,7 +819,7 @@ void PowerSupplyProvider::CheckSubfolderNode(const std::string& path)
+         }
+ 
+         if ((strcmp(entry->d_name, "type") == 0) && (nodeNamePathMap_["type"].empty()) &&
+-            (strcasecmp(path.c_str(), BATTERY_NODE_PATH.c_str()) != 0)) {
++            !isBatteryNode) {
+             nodeNamePathMap_["type"] = path;
+         }
+ 
+@@ -738,6 +834,7 @@ void PowerSupplyProvider::CheckSubfolderNode(const std::string& path)
+ 
+ int32_t PowerSupplyProvider::ParseCapacity(int32_t* capacity)
+ {
++    RefreshRealPowerSupply();
+     char buf[MAX_BUFF_SIZE] = {0};
+ 
+     int32_t ret = ReadBatterySysfsToBuff(batterySysfsInfo_.capacityPath.c_str(), buf, sizeof(buf));
