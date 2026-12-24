@@ -101,6 +101,12 @@ bring_up_audio() {
     start_svc dodge_pd_mapper pd-mapper || log "dodge_pd_mapper failed to start"
     start_svc dodge_adsprpcd adsprpcd || log "dodge_adsprpcd failed to start"
     start_svc dodge_audioadsprpcd audioadsprpcd || log "dodge_audioadsprpcd failed to start"
+    # Ensure read-only persist/sensors copy is in chroot tmpfs and sscrpcd is
+    # running BEFORE remoteproc0 boots so ADSP sensorspd probes all 15 sensors.
+    if [ ! -d /vendor/android/system/mnt/vendor/persist/sensors/registry ] && [ -x /vendor/bin/dodge-android-root.sh ]; then
+        /vendor/bin/dodge-android-root.sh up > /dev/null 2>&1 || true
+    fi
+    start_svc dodge_sscrpcd sscrpcd || log "dodge_sscrpcd failed to start"
     sleep 0.5
 
     if [ -w /sys/class/remoteproc/remoteproc0/state ]; then
@@ -108,6 +114,10 @@ bring_up_audio() {
         if [ "$state" != "running" ]; then
             echo start > /sys/class/remoteproc/remoteproc0/state 2> /dev/null || true
         fi
+    fi
+
+    if [ -x /vendor/android/system/data/local/tmp/dodge-btd ]; then
+        start_svc dodge_btd dodge-btd || log "dodge_btd failed to start"
     fi
 
     n=0
@@ -127,7 +137,7 @@ bring_up_audio() {
         sleep 0.1
     done
     if [ -S /dev/dodge_audio.sock ]; then
-        log "SM8750 audio ready: $(cat /proc/asound/card0/id 2> /dev/null) + dodge-audiod"
+        log "SM8750 audio ready: $(cat /proc/asound/card0/id 2> /dev/null) + dodge-audiod (sscrpcd=$(pidof sscrpcd 2> /dev/null || echo none), btd=$(pidof dodge-btd 2> /dev/null || echo none))"
         refresh_battery_host || true
         return 0
     fi

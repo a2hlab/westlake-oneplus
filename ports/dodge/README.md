@@ -21,11 +21,14 @@ All commands below assume you run them from `ports/dodge/`.
 | Audio (ADSP + AudioReach + Dual `aw882xx` PAs + WCD939x Mics) | **Working** | Cold-boot brings up ADSP (`remoteproc0`), `pd-mapper`, FastRPC `adsprpcd`/`audioadsprpcd` in a read-only Android chroot ([`dodge-android-root.sh`](platform/vendor/dodge-android-root.sh)), `sun-mtp-snd-card` (44 DAI links, dual Awinic `aw882xx` `0x2308` stereo smart PAs on `MI2S-LPAIF-RX-SECONDARY`, WCD939x analog mics on `CODEC_DMA-LPAIF_RXTX-TX-3`), and in-process AudioReach daemon [`audio/dodge-audiod.c`](audio/dodge-audiod.c) (`LD_PRELOAD=/vendor/lib64/libagm.so`, `PCM_LL_PLAYBACK` + `DEVICEPP_RX_AUDIO_MBDRC` + Device MFC `0xC0000019` 32-bit config) in ~2.8 s. OpenHarmony `audio_host` + `audio_server` bridge over `/dev/dodge_audio.sock` via [`dodge_audio_render.c`](audio/dodge_audio_render.c) and [`dodge_audio_capture.c`](audio/dodge_audio_capture.c), with calibrated OnePlus 13 speaker/headset curves in [`audio_volume_config.xml`](platform/vendor/audio_volume_config.xml) (`/chipset/etc/audio/` overriding `/system/etc/audio/`). Verified audible stereo speaker playback, smooth `-52..0 dB` volume curve (`+31.8 dB` measured acoustic span from level 5 to 15), and acoustic mic loopback (`-7.6 dBFS` @ 1 kHz, `-30.5 dBFS` @ 440 Hz, `+70 dB` SNR). |
 | Battery Gauge (`oplus_chg_v2` / PMIC GLINK) | **Working** | `oplus_chg_v2` exposes real `/sys/class/power_supply/{battery,usb,wireless}` + `ucsi-source-psy-*` once ADSP (`remoteproc0`) boots. [`dodge-bridge.sh`](platform/vendor/dodge-bridge.sh) clears stale mock files and restarts `power_host` once `/sys/class/power_supply/battery/capacity` appears, so `BatteryService` and the status bar report live capacity, voltage, temperature, charging state, and plug type on cold boot. |
 | ArkWeb / `nwebspawn` & Web Video | **Working** | Android 15 GKI 6.6 disables `CONFIG_PID_NS`, causing `nwebspawn` `clone(..., CLONE_NEWNET \| CLONE_NEWPID)` to fail with `EINVAL (22)`. [`dodge-mounts.sh`](platform/vendor/dodge-mounts.sh) bind-mounts a sanitized `/system/etc/sandbox/appdata-sandbox.json` without `"pid"` (retaining `CLONE_NEWNET`, mount sandbox, and isolated render UIDs) before `nwebspawn` starts. Verified hardware-accelerated ArkWeb rendering in `ohos.samples.browser1` and live YouTube video + audio playback inside OctoSense. |
-| Bluetooth | **Planned** | Kernel bring-up verified for `btpower` (`/dev/btpower`) + `/dev/ttyHS0` (`TIOCPMGET=0x54ED`). WCN7851 Peach (`PeriPatchDLManager` + TMEL + BT) vendor HAL remains planned. |
+| Vibrator / Haptics (`qcom-hv-haptics`) | **Working** | Pure-C [`vibrator/dodge_vibrator.c`](vibrator/dodge_vibrator.c) replaces `/vendor/lib64/libhdi_vibrator.z.so` under stock `libhdi_vibrator_impl.z.so` (`vibrator_host` with `input` GID), driving PMIH010x LRA via Linux `EV_FF` (`FF_CONSTANT` + `FF_GAIN` intensity modulation + preset effects). Verified end-to-end via `OH_Vibrator_PlayVibration`. |
+| Bluetooth (`WCN7851` FastConnect 7900 / BT 6.0) | **Working** | In-chroot bionic daemon [`bt/dodge-btd.c`](bt/dodge-btd.c) loads stock Qualcomm `android.hardware.bluetooth@1.0-impl-qti.so` (forked per session with Binder NDK stubs, `BT_CMD_KERNEL_PANIC` `0xBFC1` ioctl guard, and serial-derived deterministic BD_ADDR) to sequence `/dev/btpower`, download Peri/TME-L/BT firmware & NVM over `/dev/ttyHS0`, and relay raw H4 frames over `/dev/dodge_bt.sock` to [`bt/dodge_bt_vendor.c`](bt/dodge_bt_vendor.c) (`libbt_vendor.z.so` -> `blue_host` -> `bluetooth_service`, with 500 ms delayed `initCb`). Verified across consecutive ON → Classic/BLE discovery → OFF cycles. |
+| Sensors (Qualcomm SSC/SEE, 15 real sensors) | **Working** | [`dodge-android-root.sh`](platform/vendor/dodge-android-root.sh) copies `/persist/sensors` read-only (`ro,noload`) into chroot tmpfs and `dodge-bridge.sh` starts `sscrpcd sensorspd adsp` before ADSP (`remoteproc0`) boots. Pure-C [`sensors/dodge_sensor.c`](sensors/dodge_sensor.c) replaces `/vendor/lib64/libhdi_sensor.z.so` under stock `libhdi_sensor_impl.z.so` (`sensor_host`), talking directly to QRTR QMI service 400 (`SNS_SERVICE`) via hand-encoded protobufs. Verified all 15 real sensors (`isMockSensor:false`: accelerometer, gyroscope + uncal, magnetometer + uncal, barometer, ambient light, proximity, gravity, linear accel, rotation vector, orientation, game RV, geomagnetic RV, pedometer) streaming live through `SensorService` (`libohsensor.so`). |
+| Camera (`camera.ko` + CamX) | **Planned** | Kernel modules `camera.ko` + `camera_extension.ko` load cleanly on GKI 6.6 (`/dev/media0..1`, `/dev/video0..1`, 32 `/dev/v4l-subdev*` nodes). Android 16 uses AIDL `ICameraProvider` (`camera.qcom.sm8750.so`) and OpenHarmony `camera_host` requires an in-tree C++ VDI (`libcamera_host_vdi_impl_1.0.z.so`) plus `msm_video.ko` H.264 encoder bridge. |
 
 ## Known issues
 
-- None for the subsystems marked **Working** above; see the status table for remaining planned subsystems (Bluetooth, etc.).
+- None for the subsystems marked **Working** above; see the status table for remaining planned subsystems (Camera, etc.).
 
 ## Key differences from OnePlus Nord N30 (`ports/larry`)
 
@@ -65,6 +68,18 @@ ports/dodge/
     dodge_audio_render.c          OpenHarmony 7.0 libaudio_render_adapter.z.so (stereo speaker playback)
     dodge_audio_capture.c         OpenHarmony 7.0 libaudio_capture_adapter.z.so (WCD939x mic capture)
     build-audio.sh                Builds dodge-audiod + render/capture adapters with OHOS native Clang
+  vibrator/
+    dodge_vibrator.c              OpenHarmony 7.0 libhdi_vibrator.z.so (qcom-hv-haptics EV_FF LRA driver)
+    build-vibrator.sh             Builds libhdi_vibrator.z.so locally with OHOS native Clang
+  bt/
+    dodge_bt_proto.h              Unix socket H4 handshake protocol (/dev/dodge_bt.sock)
+    dodge-btd.c                   In-chroot WCN7851 Bluetooth daemon (stock QTI HAL + panic ioctl guard)
+    dodge-btd.map                 Version script exporting Binder NDK ServiceManager stubs
+    dodge_bt_vendor.c             OpenHarmony 7.0 libbt_vendor.z.so (BLUETOOTH_VENDOR_LIB_INTERFACE)
+    build-bt.sh                   Builds dodge-btd + libbt_vendor.z.so locally with OHOS native Clang
+  sensors/
+    dodge_sensor.c                OpenHarmony 7.0 libhdi_sensor.z.so (zero-dep QRTR QMI 400 SSC client)
+    build-sensors.sh              Builds libhdi_sensor.z.so locally with OHOS native Clang
   platform/
     dodge-init.c                  PID 1 first-stage init (modules + cmdline params + LP DM + binderfs + USB)
     dodge-probe.c                 90 s self-returning USB-ACM diagnostic init for bring-up

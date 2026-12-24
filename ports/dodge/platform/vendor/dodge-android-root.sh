@@ -38,18 +38,39 @@ up() {
 
     if ! mounted "$R/data"; then
         mount -t tmpfs -o size=16m,mode=771 tmpfs "$R/data" || return 1
-        mkdir -p "$R/data/vendor/audio/acdbdata/delta" "$R/data/vendor/audio/memlog" "$R/data/local/tmp"
+        mkdir -p \
+            "$R/data/vendor/audio/acdbdata/delta" \
+            "$R/data/vendor/audio/memlog" \
+            "$R/data/vendor/bluetooth/fw" \
+            "$R/data/vendor/ssrdump" \
+            "$R/data/local/tmp"
     fi
 
-    if [ -x /vendor/bin/dodge-audiod ]; then
-        cp /vendor/bin/dodge-audiod "$R/data/local/tmp/dodge-audiod"
-        chmod 0755 "$R/data/local/tmp/dodge-audiod"
+    if ! mounted "$R/mnt"; then
+        mount -t tmpfs -o size=4m,mode=755 tmpfs "$R/mnt" || return 1
+        mkdir -p "$R/mnt/vendor/persist/sensors"
     fi
+    if [ ! -d "$R/mnt/vendor/persist/sensors/registry" ] && [ -b /dev/block/by-name/persist ]; then
+        P=/dev/.dodge-persist-ro
+        mkdir -p "$P"
+        if mount -t ext4 -o ro,noload /dev/block/by-name/persist "$P" 2> /dev/null; then
+            [ -d "$P/sensors" ] && cp -a "$P/sensors/." "$R/mnt/vendor/persist/sensors/" 2> /dev/null || true
+            umount "$P" 2> /dev/null || true
+        fi
+        rmdir "$P" 2> /dev/null || true
+    fi
+
+    for bin in dodge-audiod dodge-btd; do
+        if [ -x "/vendor/bin/$bin" ]; then
+            cp "/vendor/bin/$bin" "$R/data/local/tmp/$bin"
+            chmod 0755 "$R/data/local/tmp/$bin"
+        fi
+    done
     return 0
 }
 
 down() {
-    for d in data apex; do mounted "$R/$d" && umount "$R/$d"; done
+    for d in mnt data apex; do mounted "$R/$d" && umount "$R/$d"; done
     for d in sys proc dev odm vendor; do mounted "$R/$d" && umount -l "$R/$d"; done
     return 0
 }

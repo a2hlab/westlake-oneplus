@@ -60,6 +60,9 @@ REQUIRED_HDI_HOSTS = {
     "wifi_host",
     "wpa_host",
     "hostapd_host",
+    "vibrator_host",
+    "blue_host",
+    "sensor_host",
 }
 
 ANDROID_MOUNT_DIRS = (
@@ -203,6 +206,12 @@ def filter_hdf_devhost(fajita_hdf_text: str) -> str:
     missing = REQUIRED_HDI_HOSTS - found
     if missing:
         raise ValueError(f"missing required HDI hosts: {', '.join(sorted(missing))}")
+    for s in hosts["services"]:
+        if s["name"] == "vibrator_host":
+            gids = list(s.get("gid", ["vibrator_host"]))
+            if "input" not in gids:
+                gids.append("input")
+            s["gid"] = gids
     return json.dumps(hosts, indent=2) + "\n"
 
 
@@ -321,6 +330,10 @@ def adapt_vendor_image(
     audiod_bin: Path | None = None,
     audio_render_so: Path | None = None,
     audio_capture_so: Path | None = None,
+    vibrator_so: Path | None = None,
+    btd_bin: Path | None = None,
+    bt_vendor_so: Path | None = None,
+    sensor_so: Path | None = None,
 ) -> None:
     out_vendor.parent.mkdir(parents=True, exist_ok=True)
     vendor_etc = oh_package / "vendor/etc"
@@ -420,16 +433,21 @@ def adapt_vendor_image(
             bin_files["/bin/dodge-clock"] = clock_bin.read_bytes()
         if audiod_bin is not None:
             bin_files["/bin/dodge-audiod"] = audiod_bin.read_bytes()
+        if btd_bin is not None:
+            bin_files["/bin/dodge-btd"] = btd_bin.read_bytes()
         for path, payload in bin_files.items():
             add_file(path, payload, 0o755, 0, 2000, bin_label)
 
-        # Optional patched Qualcomm DRM display libs, Turnip Vulkan ICD, & AudioReach adapters
+        # Optional patched Qualcomm DRM display libs, Turnip Vulkan ICD, Audio, Vibrator, BT & Sensor HALs
         optional_libs = {
             "/lib64/libdisplay_composer_vendor.z.so": composer_so,
             "/lib64/passthrough/libdisplay_buffer_vendor.z.so": buffer_so,
             "/lib64/chipsetsdk/libvulkan_freedreno.so": turnip_icd,
             "/lib64/libaudio_render_adapter.z.so": audio_render_so,
             "/lib64/libaudio_capture_adapter.z.so": audio_capture_so,
+            "/lib64/libhdi_vibrator.z.so": vibrator_so,
+            "/lib64/libbt_vendor.z.so": bt_vendor_so,
+            "/lib64/libhdi_sensor.z.so": sensor_so,
         }
         verified_reads: dict[str, bytes] = {**etc_files, **bin_files}
         for img_path, src_path in optional_libs.items():
@@ -511,6 +529,10 @@ def main() -> int:
     p.add_argument("--audiod", type=Path, default=None, help="Optional compiled dodge-audiod bionic ARM64 binary")
     p.add_argument("--audio-render-so", type=Path, default=None, help="Optional libaudio_render_adapter.z.so")
     p.add_argument("--audio-capture-so", type=Path, default=None, help="Optional libaudio_capture_adapter.z.so")
+    p.add_argument("--vibrator-so", type=Path, default=None, help="Optional libhdi_vibrator.z.so (qcom-hv-haptics)")
+    p.add_argument("--btd", type=Path, default=None, help="Optional compiled dodge-btd bionic ARM64 binary")
+    p.add_argument("--bt-vendor-so", type=Path, default=None, help="Optional libbt_vendor.z.so (WCN7851)")
+    p.add_argument("--sensor-so", type=Path, default=None, help="Optional libhdi_sensor.z.so (Qualcomm SSC/SEE)")
     p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
     p.add_argument("--rfkill-ko", type=Path, default=None, help="Optional GKI-signed rfkill.ko for Wi-Fi")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
@@ -535,6 +557,10 @@ def main() -> int:
         args.audiod,
         args.audio_render_so,
         args.audio_capture_so,
+        args.vibrator_so,
+        args.btd,
+        args.bt_vendor_so,
+        args.sensor_so,
     )
 
     outputs = [sys_out, ven_out]

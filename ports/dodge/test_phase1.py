@@ -165,6 +165,9 @@ class Phase1BootAndSuperTests(unittest.TestCase):
         ):
             subprocess.run(["sh", "-n", str(ROOT / rel)], check=True)
         subprocess.run(["bash", "-n", str(ROOT / "audio/build-audio.sh")], check=True)
+        subprocess.run(["bash", "-n", str(ROOT / "vibrator/build-vibrator.sh")], check=True)
+        subprocess.run(["bash", "-n", str(ROOT / "bt/build-bt.sh")], check=True)
+        subprocess.run(["bash", "-n", str(ROOT / "sensors/build-sensors.sh")], check=True)
         cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
         self.assertEqual(cfg["jobs"][0]["name"], "pre-init")
         self.assertEqual(cfg["services"][0]["name"], "dodge_bridge")
@@ -280,17 +283,20 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
 
         sample_hdf = json.dumps({
             "services": [
-                {"name": n}
+                {"name": n, "gid": [n]}
                 for n in (
                     "composer_host", "allocator_host", "input_user_host",
                     "pin_auth_host", "user_auth_host", "power_host",
                     "audio_host", "wifi_host", "wpa_host", "hostapd_host",
+                    "vibrator_host", "blue_host", "sensor_host",
                     "camera_host",
                 )
             ]
         })
         filtered = json.loads(adapt_images.filter_hdf_devhost(sample_hdf))
         self.assertEqual({s["name"] for s in filtered["services"]}, adapt_images.REQUIRED_HDI_HOSTS)
+        vib = next(s for s in filtered["services"] if s["name"] == "vibrator_host")
+        self.assertIn("input", vib["gid"])
 
     def test_rebuild_display_libs_ninja_target_parser(self):
         ninja = "build lib.unstripped/vendor/libdisplay_composer_vendor.z.so: solink foo.o\n"
@@ -397,7 +403,8 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
 
         aroot = (ROOT / "platform/vendor/dodge-android-root.sh").read_text()
         self.assertIn("/apex/com.android.runtime/bin/linker64", aroot)
-        self.assertIn("cp /vendor/bin/dodge-audiod", aroot)
+        self.assertIn("dodge-audiod", aroot)
+        self.assertIn('cp "/vendor/bin/$bin" "$R/data/local/tmp/$bin"', aroot)
 
         cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
         svcs = {s["name"]: s for s in cfg["services"]}
@@ -496,6 +503,45 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
 
         adapt_src = (ROOT / "platform/adapt_images.py").read_text()
         self.assertIn('"/etc/audio/audio_volume_config.xml"', adapt_src)
+
+    def test_vibrator_bluetooth_and_sensors_hal_integration(self):
+        for host in ("vibrator_host", "blue_host", "sensor_host"):
+            self.assertIn(host, adapt_images.REQUIRED_HDI_HOSTS)
+
+        aroot = (ROOT / "platform/vendor/dodge-android-root.sh").read_text()
+        self.assertIn("mount -t ext4 -o ro,noload /dev/block/by-name/persist", aroot)
+        self.assertIn("dodge-btd", aroot)
+        self.assertIn("data/vendor/bluetooth/fw", aroot)
+
+        cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
+        svcs = {s["name"]: s for s in cfg["services"]}
+        self.assertIn("dodge_sscrpcd", svcs)
+        self.assertIn("dodge_btd", svcs)
+        self.assertIn("LD_LIBRARY_PATH=/system/lib64:/vendor/lib64:/odm/lib64", svcs["dodge_sscrpcd"]["path"])
+
+        bridge = (ROOT / "platform/vendor/dodge-bridge.sh").read_text()
+        self.assertIn("start_svc dodge_sscrpcd sscrpcd", bridge)
+        self.assertIn("start_svc dodge_btd dodge-btd", bridge)
+        self.assertLess(bridge.index("dodge_sscrpcd"), bridge.index("remoteproc0/state"))
+
+        vib = (ROOT / "vibrator/dodge_vibrator.c").read_text()
+        for tok in ("NewVibratorInterfaceInstance", "FreeVibratorInterfaceInstance", "qcom-hv-haptics", "FF_CONSTANT", "FF_GAIN"):
+            self.assertIn(tok, vib)
+
+        btd = (ROOT / "bt/dodge-btd.c").read_text()
+        for tok in ("BT_CMD_KERNEL_PANIC", "0xBFC1u", "AServiceManager_waitForService@@LIBBINDER_NDK31", "/dev/dodge_bt.sock"):
+            self.assertIn(tok, btd)
+        btv = (ROOT / "bt/dodge_bt_vendor.c").read_text()
+        self.assertIn("BLUETOOTH_VENDOR_LIB_INTERFACE", btv)
+        self.assertIn("INIT_REPORT_DELAY_MS 500", btv)
+
+        sns = (ROOT / "sensors/dodge_sensor.c").read_text()
+        for tok in ("NewSensorInterfaceInstance", "FreeSensorInterfaceInstance", "SensorDevRegisterDump", "AF_QIPCRTR", "SNS_SERVICE"):
+            self.assertIn(tok, sns)
+
+        adapt_src = (ROOT / "platform/adapt_images.py").read_text()
+        for tok in ('"/lib64/libhdi_vibrator.z.so"', '"/lib64/libbt_vendor.z.so"', '"/lib64/libhdi_sensor.z.so"', '"/bin/dodge-btd"'):
+            self.assertIn(tok, adapt_src)
 
     @unittest.skipUnless(INSPECT_BIN.is_file(), "requires built inspect-dodge")
     def test_inspect_dodge_forwards_cmdline_module_params(self):

@@ -1,0 +1,8 @@
+LIBBINDER_NDK {
+    global:
+        AServiceManager_getService;
+};
+LIBBINDER_NDK31 {
+    global:
+        AServiceManager_waitForService;
+};
