@@ -149,6 +149,9 @@ settled() {
 lock_suspend
 
 # Ensure subsystem crashes restart only the affected DSP/modem, never the whole SoC.
+for r in /sys/class/remoteproc/remoteproc*; do
+    [ -w "$r/recovery" ] && echo enabled > "$r/recovery" 2> /dev/null || true
+done
 for s in /sys/bus/msm_subsys/devices/subsys*; do
     [ -w "$s/restart_level" ] && echo related > "$s/restart_level" 2> /dev/null || true
 done

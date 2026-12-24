@@ -315,6 +315,7 @@ def adapt_vendor_image(
     touchd_bin: Path | None = None,
     turnip_icd: Path | None = None,
     rfkill_ko: Path | None = None,
+    clock_bin: Path | None = None,
 ) -> None:
     out_vendor.parent.mkdir(parents=True, exist_ok=True)
     vendor_etc = oh_package / "vendor/etc"
@@ -401,13 +402,15 @@ def adapt_vendor_image(
                 ]
             )
 
-        # Vendor bridge scripts & optional touchscreen uinput daemon
+        # Vendor bridge scripts & optional touchscreen / RTC helpers
         bin_files = {
             "/bin/dodge-mounts.sh": (VENDOR_SRC / "dodge-mounts.sh").read_bytes(),
             "/bin/dodge-bridge.sh": (VENDOR_SRC / "dodge-bridge.sh").read_bytes(),
         }
         if touchd_bin is not None:
             bin_files["/bin/dodge-touchd"] = touchd_bin.read_bytes()
+        if clock_bin is not None:
+            bin_files["/bin/dodge-clock"] = clock_bin.read_bytes()
         for path, payload in bin_files.items():
             add_file(path, payload, 0o755, 0, 2000, bin_label)
 
@@ -493,6 +496,7 @@ def main() -> int:
     p.add_argument("--composer-so", type=Path, default=None, help="Optional patched libdisplay_composer_vendor.z.so")
     p.add_argument("--buffer-so", type=Path, default=None, help="Optional patched libdisplay_buffer_vendor.z.so")
     p.add_argument("--touchd", type=Path, default=None, help="Optional compiled dodge-touchd ARM64 binary")
+    p.add_argument("--clock", type=Path, default=None, help="Optional compiled dodge-clock ARM64 binary")
     p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
     p.add_argument("--rfkill-ko", type=Path, default=None, help="Optional GKI-signed rfkill.ko for Wi-Fi")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
@@ -513,6 +517,7 @@ def main() -> int:
         args.touchd,
         args.turnip_icd,
         args.rfkill_ko,
+        args.clock,
     )
 
     outputs = [sys_out, ven_out]

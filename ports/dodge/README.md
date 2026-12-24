@@ -17,7 +17,12 @@ All commands below assume you run them from `ports/dodge/`.
 | GPU acceleration (Adreno 830) | **Working** | `msm_kgsl.ko` auto-loaded in `dodge-mounts.sh` (`/dev/kgsl-3d0`, `Adreno830v2`), paired with standalone upstream Mesa `main` Turnip A8xx KGSL ([`platform/build-turnip-a8xx.sh`](platform/build-turnip-a8xx.sh), Vulkan 1.4.370) plugged into Mesa 25.0.7 Zink (`OpenGL ES 3.2`). Verified 100/100 1440×3168 window frames PASS (`0.22 ms` draw, `0.13 ms` swap, `4.29 ms` GPU fence, 0 KGSL faults). |
 | Thermal / CPU Governor | **Working** | `dodge-mounts.sh` switches `cpufreq` from bootloader `performance` default to `schedutil`, keeping temperatures low under desktop and app load. |
 | Wi-Fi (FastConnect 7900 / WCN7851) | **Working** | PCIe `cnss2.ko` (`peach_v2`, `regdb.bin` + `bdwlan.b0e`) + GKI-signed `rfkill.ko` + `cfg80211.ko` + `ipam.ko` + `qca_cld3_peach_v2.ko` bring up `wlan0` / `p2p0` / `wifi-aware0` without needing the modem or `cnss-daemon`; `wifi_host`, `wpa_host`, `hostapd_host`, and `wifi_manager_service` scan 2.4/5/6 GHz networks directly in OpenHarmony Settings. |
-| Audio / RTC | **Planned** | `audio_server` is stopped by `dodge-bridge.sh` until SM8750 ADSP audio is bridged. |
+| Persistent RTC / Wall Clock | **Working** | [`platform/dodge-clock.c`](platform/dodge-clock.c) restores `CLOCK_REALTIME` in `pre-init` from PMIC `rtc-pm8xxx` (`/sys/class/rtc/rtc0/since_epoch`) + `/data/vendor/time/ats_2` and watches `TFD_TIMER_CANCEL_ON_SET` as `uid=time` to persist NTP/Settings updates across reboots. |
+| Audio / Bluetooth | **Planned** | Kernel bring-up verified for ADSP (`remoteproc0`) + `pd-mapper` + `sun-mtp-snd-card` (44 DAI links, dual `aw882xx` PAs, `wcd939x`), and `btpower` (`/dev/btpower`) + `/dev/ttyHS0` (`TIOCPMGET=0x54ED`). Userspace AudioReach/AGM playback bridge and WCN7851 Peach (`PeriPatchDLManager` + TMEL + BT) vendor HAL remain planned; `audio_server` stays stopped until AudioReach is bridged. |
+
+## Known issues
+
+- **YouTube / web video playback stalls:** Wi-Fi connectivity and web browsing work, but YouTube videos do not load/play yet. Likely tied to `audio_server` currently being stopped (no SM8750 ADSP/ALSA audio sink for A/V clock sync) and/or SM8750 hardware video decode (`av_codec_service`) / WebView media pipeline bring-up. Tracked for follow-up once Audio/ADSP bring-up lands.
 
 ## Key differences from OnePlus Nord N30 (`ports/larry`)
 
@@ -52,7 +57,8 @@ ports/dodge/
     dodge-init.c                  PID 1 first-stage init (modules + cmdline params + LP DM + binderfs + USB)
     dodge-probe.c                 90 s self-returning USB-ACM diagnostic init for bring-up
     dodge-touchd.c                Userspace uinput bridge for Synaptics S3910 + display resume helper
-    build-first-stage.sh          Builds inspect-dodge (host) + init-dodge & dodge-touchd (ARM64 OHOS)
+    dodge-clock.c                 Persistent wall-clock helper over read-only PMIC rtc-pm8xxx
+    build-first-stage.sh          Builds inspect-dodge (host) + init-dodge, dodge-touchd & dodge-clock (ARM64 OHOS)
     build-turnip-a8xx.sh          Builds standalone upstream Mesa Turnip A8xx KGSL Vulkan ICD (Adreno 830)
     build_boot_v4.py              Android Boot v4 packer/unpacker & OHOS CPIO ramdisk rewriter
     rebuild_display_libs.py       Rebuilds patched libdisplay_composer_vendor.z.so & libdisplay_buffer_vendor.z.so

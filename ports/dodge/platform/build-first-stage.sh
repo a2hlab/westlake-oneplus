@@ -47,4 +47,11 @@ echo "==> Building ARM64 OpenHarmony touchscreen bridge: $OUT_DIR/dodge-touchd"
   -fPIE -pie \
   "$SCRIPT_DIR/dodge-touchd.c" -o "$OUT_DIR/dodge-touchd"
 
-file "$OUT_DIR/init-dodge" "$OUT_DIR/dodge-touchd" "$OUT_DIR/inspect-dodge"
+echo "==> Building ARM64 OpenHarmony persistent RTC helper: $OUT_DIR/dodge-clock"
+"$CLANG" --target=aarch64-linux-ohos --sysroot="$SYSROOT" \
+  -Os -Wall -Wextra -Werror \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -fPIE -pie \
+  "$SCRIPT_DIR/dodge-clock.c" -o "$OUT_DIR/dodge-clock"
+
+file "$OUT_DIR/init-dodge" "$OUT_DIR/dodge-touchd" "$OUT_DIR/dodge-clock" "$OUT_DIR/inspect-dodge"
