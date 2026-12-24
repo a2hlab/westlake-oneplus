@@ -392,6 +392,8 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         self.assertIn("mount_dm system       android_system      erofs ro", mounts)
         self.assertIn("mount -o bind \"$F\" /lib/firmware", mounts)
         self.assertIn("/vendor/bin/dodge-android-root.sh up", mounts)
+        self.assertIn("SANDBOX_CFG=/system/etc/sandbox/appdata-sandbox.json", mounts)
+        self.assertIn("mount -o bind /dev/appdata-sandbox.json \"$SANDBOX_CFG\"", mounts)
 
         aroot = (ROOT / "platform/vendor/dodge-android-root.sh").read_text()
         self.assertIn("/apex/com.android.runtime/bin/linker64", aroot)

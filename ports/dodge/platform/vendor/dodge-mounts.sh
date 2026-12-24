@@ -119,6 +119,17 @@ if [ -x /vendor/bin/dodge-android-root.sh ] && [ -d "$A/system/system/bin" ]; th
     /vendor/bin/dodge-android-root.sh up || log "dodge-android-root up failed"
 fi
 
+# OpenHarmony 7 nwebspawn requests CLONE_NEWPID ("pid") in appdata-sandbox.json,
+# but Android 15 GKI 6.6 disables CONFIG_PID_NS, so clone() fails with EINVAL (22).
+# Bind-mount a copy without "pid" (preserving "net", mount sandbox, and render UIDs).
+SANDBOX_CFG=/system/etc/sandbox/appdata-sandbox.json
+if [ -f "$SANDBOX_CFG" ] && grep -q '"pid",' "$SANDBOX_CFG" && ! grep -q " $SANDBOX_CFG " /proc/mounts; then
+    sed '/^[[:space:]]*"pid",[[:space:]]*$/d' "$SANDBOX_CFG" > /dev/appdata-sandbox.json \
+        && chmod 644 /dev/appdata-sandbox.json \
+        && mount -o bind /dev/appdata-sandbox.json "$SANDBOX_CFG" 2> /dev/null \
+        || log "bind $SANDBOX_CFG failed"
+fi
+
 # Switch CPU governor from bootloader 'performance' default to schedutil to avoid overheating.
 for g in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
     [ -w "$g" ] && echo schedutil > "$g" 2> /dev/null || true
