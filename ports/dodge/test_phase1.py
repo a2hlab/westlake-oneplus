@@ -414,6 +414,10 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
             "machine_dlkm.ko",
             "/sys/class/remoteproc/remoteproc0/state",
             "/dev/dodge_audio.sock",
+            "refresh_battery_host()",
+            "/sys/class/power_supply/battery/capacity",
+            "service_control stop power_host",
+            "service_control start power_host",
         ):
             self.assertIn(tok, bridge)
 

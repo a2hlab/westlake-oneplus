@@ -128,10 +128,44 @@ bring_up_audio() {
     done
     if [ -S /dev/dodge_audio.sock ]; then
         log "SM8750 audio ready: $(cat /proc/asound/card0/id 2> /dev/null) + dodge-audiod"
+        refresh_battery_host || true
         return 0
     fi
     log "dodge-audiod socket did not appear within 10 s"
     return 1
+}
+
+refresh_battery_host() {
+    # On SM8750, oplus_chg_v2 registers /sys/class/power_supply/battery over
+    # qti_pmic_glink only after ADSP (remoteproc0) boots, ~2 s after power_host
+    # starts. PowerSupplyProvider::InitBatteryPath() otherwise latches onto
+    # mock /data/service/el0/battery (11% / 4123456 uV) permanently. Wait for
+    # the real sysfs node and restart power_host once if it is not reading it.
+    n=0
+    while [ ! -r /sys/class/power_supply/battery/capacity ] && [ "$n" -lt 150 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ ! -r /sys/class/power_supply/battery/capacity ]; then
+        log "battery sysfs (/sys/class/power_supply/battery/capacity) did not appear within 15 s"
+        return 1
+    fi
+    pid=$(pidof power_host 2> /dev/null | awk '{print $1}')
+    if [ -z "$pid" ] || ! ls -l "/proc/$pid/fd" 2> /dev/null | grep -q '/sys/devices/.*/battery/capacity$'; then
+        rm -rf /data/service/el0/battery/battery \
+               /data/service/el0/battery/ohos-fgu \
+               /data/service/el0/battery/ohos_charger 2> /dev/null || true
+        service_control stop power_host > /dev/null 2>&1 || true
+        sleep 0.5
+        service_control start power_host > /dev/null 2>&1 || true
+        sleep 1
+        lock_suspend
+    fi
+    cap=$(cat /sys/class/power_supply/battery/capacity 2> /dev/null)
+    volt=$(cat /sys/class/power_supply/battery/voltage_now 2> /dev/null)
+    stat=$(cat /sys/class/power_supply/battery/status 2> /dev/null)
+    log "SM8750 battery ready: capacity=${cap}% status=${stat} voltage=${volt}uV"
+    return 0
 }
 
 bring_up_wifi() {
@@ -203,6 +237,7 @@ post_boot_setup() {
     done
     power-shell display -s 180 > /dev/null 2>&1 || true
     power-shell timeout -o 600000 > /dev/null 2>&1 || true
+    refresh_battery_host || true
 
     # Guard against post-fs storage_daemon racing ahead of samgr on fast boots:
     # if SA 5002 (StorageDaemon) failed to register, accountmgr leaves user 100
