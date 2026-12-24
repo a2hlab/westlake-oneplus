@@ -446,6 +446,57 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         self.assertIn("AudioInterfaceLibModeRender", render)
         self.assertIn("AudioInterfaceLibModeCapture", capture)
 
+    def test_audio_volume_config_curves_and_install(self):
+        import xml.etree.ElementTree as ET
+
+        xml_path = ROOT / "platform/vendor/audio_volume_config.xml"
+        root = ET.fromstring(xml_path.read_text())
+        self.assertEqual(root.tag, "audio_volume_config")
+
+        by_type = {el.attrib["type"]: el for el in root.findall("volume_type")}
+        required_types = {
+            "VOICE_CALL",
+            "MUSIC",
+            "RING",
+            "VOICE_ASSISTANT",
+            "ALARM",
+            "ACCESSIBILITY",
+            "ULTRASONIC",
+            "APP",
+        }
+        self.assertTrue(required_types.issubset(by_type))
+
+        for vtype, el in by_type.items():
+            curves = {c.attrib["deviceClass"]: c for c in el.findall("volumecurve")}
+            self.assertTrue({"earpiece", "speaker", "headset"}.issubset(curves), vtype)
+            for dev_cls, curve in curves.items():
+                pts = [(int(p.attrib["idx"]), int(p.attrib["decibel"])) for p in curve.findall("point")]
+                self.assertGreaterEqual(len(pts), 4, f"{vtype}/{dev_cls}")
+                self.assertEqual(pts[0][0], 0, f"{vtype}/{dev_cls}")
+                self.assertEqual(pts[-1][0], 100, f"{vtype}/{dev_cls}")
+                for (i0, d0), (i1, d1) in zip(pts, pts[1:]):
+                    self.assertLess(i0, i1, f"{vtype}/{dev_cls}")
+                    self.assertLessEqual(d0, d1, f"{vtype}/{dev_cls}")
+                    self.assertLessEqual(d1, 0, f"{vtype}/{dev_cls}")
+
+        def speaker_pts(vtype: str) -> dict[int, int]:
+            el = by_type[vtype]
+            spk = next(c for c in el.findall("volumecurve") if c.attrib["deviceClass"] == "speaker")
+            return {int(p.attrib["idx"]): int(p.attrib["decibel"]) for p in spk.findall("point")}
+
+        music_spk = speaker_pts("MUSIC")
+        ring_spk = speaker_pts("RING")
+        alarm_spk = speaker_pts("ALARM")
+        self.assertLessEqual(music_spk[6], -5000)
+        self.assertEqual(music_spk[100], 0)
+        self.assertLessEqual(ring_spk[6], -5000)
+        self.assertLess(ring_spk[100], 0)
+        self.assertLessEqual(alarm_spk[0], -6000)
+        self.assertLess(alarm_spk[100], 0)
+
+        adapt_src = (ROOT / "platform/adapt_images.py").read_text()
+        self.assertIn('"/etc/audio/audio_volume_config.xml"', adapt_src)
+
     @unittest.skipUnless(INSPECT_BIN.is_file(), "requires built inspect-dodge")
     def test_inspect_dodge_forwards_cmdline_module_params(self):
         with tempfile.TemporaryDirectory() as td:

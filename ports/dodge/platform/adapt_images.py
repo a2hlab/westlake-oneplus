@@ -387,6 +387,7 @@ def adapt_vendor_image(
             "/etc/param/hardware_dodge.para": build_dodge_hardware_para().encode(),
             "/etc/param/product_dodge.para": build_dodge_product_para().encode(),
             "/etc/init/dodge_bridge.cfg": (VENDOR_SRC / "dodge_bridge.cfg").read_bytes(),
+            "/etc/audio/audio_volume_config.xml": (VENDOR_SRC / "audio_volume_config.xml").read_bytes(),
         }
         for path, payload in etc_files.items():
             add_file(path, payload, 0o644, 0, 0, etc_label)
