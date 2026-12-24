@@ -86,6 +86,22 @@ for d in "$A/odm/firmware" "$A/vendor/firmware" "$A/vendor/firmware_mnt/image" \
     [ -d "$d" ] && ln -s "$d"/* "$F/" 2> /dev/null || true
 done
 
+# Merge Qualcomm FastConnect 7900 (peach_v2) Wi-Fi board data/regdb from odm/etc/wifi/peach
+# with firmware blobs from firmware_mnt/image/peach, and expose WCNSS_qcom_cfg.ini where
+# qca_cld3_peach_v2.ko requests it via request_firmware().
+rm -rf "$F/peach" "$F/peach_v2" "$F/wlan"
+mkdir -p "$F/peach" "$F/wlan/qca_cld/peach_v2"
+[ -d "$A/odm/etc/wifi/peach" ] && ln -s "$A/odm/etc/wifi/peach"/* "$F/peach/" 2> /dev/null || true
+[ -d "$A/vendor/firmware_mnt/image/peach" ] && ln -s "$A/vendor/firmware_mnt/image/peach"/* "$F/peach/" 2> /dev/null || true
+ln -s peach "$F/peach_v2"
+WCNSS_INI="$A/odm/vendor/etc/wifi/WCNSS_qcom_cfg.ini"
+[ -f "$WCNSS_INI" ] || WCNSS_INI="$A/vendor/etc/wifi/peach_v2/WCNSS_qcom_cfg.ini"
+if [ -f "$WCNSS_INI" ]; then
+    ln -s "$WCNSS_INI" "$F/wlan/WCNSS_qcom_cfg.ini"
+    ln -s "$WCNSS_INI" "$F/wlan/qca_cld/WCNSS_qcom_cfg.ini"
+    ln -s "$WCNSS_INI" "$F/wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini"
+fi
+
 if [ -w /sys/module/firmware_class/parameters/path ]; then
     echo -n "$F" > /sys/module/firmware_class/parameters/path
 fi

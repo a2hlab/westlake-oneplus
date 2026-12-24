@@ -90,5 +90,6 @@ tools/bazel run --config=stamp //common:kernel_aarch64_dist -- --destdir="$OUT_D
 
 echo "==> Recording build receipt"
 sha256sum "$OUT_DIR/Image" | tee "$OUT_DIR/Image.sha256"
+[ -f "$OUT_DIR/rfkill.ko" ] && sha256sum "$OUT_DIR/rfkill.ko" | tee "$OUT_DIR/rfkill.ko.sha256"
 strings "$OUT_DIR/Image" | grep -m1 "Linux version " | tee "$OUT_DIR/kernel-release.txt" || true
 echo "==> Done: $OUT_DIR/Image"

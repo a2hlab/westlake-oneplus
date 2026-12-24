@@ -30,11 +30,6 @@ FAJITA_MODEM_CFGS = (
     "/system/etc/init/pd-mapper.cfg",
     "/system/etc/init/tqftpserv.cfg",
     "/system/etc/init/qrtr-ns.cfg",
-    # Disable wifi_manager_service on-demand SA until SM8750 cnss2 WLAN is brought up;
-    # otherwise it SIGSEGVs on launch and blocks Settings/SceneBoard GetSystemAbility(1120).
-    "/system/etc/init/wifi_standard.cfg",
-    "/system/etc/init/wifi_hal_service.cfg",
-    "/system/profile/wifi_manager_service.json",
 )
 
 FAJITA_VENDOR_REMOVE = (
@@ -61,6 +56,9 @@ REQUIRED_HDI_HOSTS = {
     "pin_auth_host",
     "user_auth_host",
     "power_host",
+    "wifi_host",
+    "wpa_host",
+    "hostapd_host",
 }
 
 ANDROID_MOUNT_DIRS = (
@@ -148,6 +146,11 @@ def build_dodge_init_cfg() -> str:
                 "name": "pre-init",
                 "cmds": [
                     "export MESA_LOADER_DRIVER_OVERRIDE zink",
+                    "wait /dev/access_token_id 5",
+                    "chown access_token access_token /dev/access_token_id",
+                    "chmod 0666 /dev/access_token_id",
+                    "wait /dev/bbox 5",
+                    "load_access_token_id ",
                 ],
             },
             {
@@ -311,6 +314,7 @@ def adapt_vendor_image(
     buffer_so: Path | None = None,
     touchd_bin: Path | None = None,
     turnip_icd: Path | None = None,
+    rfkill_ko: Path | None = None,
 ) -> None:
     out_vendor.parent.mkdir(parents=True, exist_ok=True)
     vendor_etc = oh_package / "vendor/etc"
@@ -420,6 +424,23 @@ def adapt_vendor_image(
                 add_file(img_path, payload, 0o644, 0, 0, lib_label)
                 verified_reads[img_path] = payload
 
+        # Optional GKI-signed rfkill.ko required by vendor_dlkm cfg80211.ko / qca_cld3_peach_v2.ko
+        if rfkill_ko is not None:
+            for d in ("/lib", "/lib/modules"):
+                if "Inode:" not in run_debugfs(img, f"stat {d}"):
+                    cmds.append(f"mkdir {d}")
+                cmds.extend(
+                    [
+                        f"sif {d} mode 040755",
+                        f"sif {d} uid 0",
+                        f"sif {d} gid 0",
+                        f"ea_set -f {dir_label} {d} security.selinux",
+                    ]
+                )
+            rfkill_bytes = rfkill_ko.read_bytes()
+            add_file("/lib/modules/rfkill.ko", rfkill_bytes, 0o644, 0, 0, dir_label)
+            verified_reads["/lib/modules/rfkill.ko"] = rfkill_bytes
+
         run_debugfs_batch(img, cmds, work)
         subprocess.run(["e2label", str(img), "ohvendor"], check=True)
         subprocess.run(["e2fsck", "-fn", str(img)], check=True)
@@ -473,6 +494,7 @@ def main() -> int:
     p.add_argument("--buffer-so", type=Path, default=None, help="Optional patched libdisplay_buffer_vendor.z.so")
     p.add_argument("--touchd", type=Path, default=None, help="Optional compiled dodge-touchd ARM64 binary")
     p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
+    p.add_argument("--rfkill-ko", type=Path, default=None, help="Optional GKI-signed rfkill.ko for Wi-Fi")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
     p.add_argument("--data-mib", type=int, default=1024)
     args = p.parse_args()
@@ -490,6 +512,7 @@ def main() -> int:
         args.buffer_so,
         args.touchd,
         args.turnip_icd,
+        args.rfkill_ko,
     )
 
     outputs = [sys_out, ven_out]

@@ -38,13 +38,69 @@ no_sound() {
 }
 
 no_wifi() {
-    # Prevent wifi_manager_service crash-looping before SM8750 WLAN bring-up completes.
+    # Fallback when /data/dodge-skip-wlan is set or wlan0 fails to come up.
     n=0
     while ! pidof wifi_manager_service > /dev/null 2>&1 && [ "$n" -lt 600 ]; do
         n=$((n + 1))
         sleep 0.1
     done
     service_control stop wifi_manager_service > /dev/null 2>&1 || true
+}
+
+bring_up_wifi() {
+    # Bring up Qualcomm FastConnect 7900 (WCN7851 / peach_v2) PCIe Wi-Fi 7 driver.
+    # cnss2 loads peach/amss20.bin, peach/regdb.bin, and peach/bdwlan.b0e in-kernel
+    # when fs_ready=1 is written; rfkill.ko comes from our GKI build (/vendor/lib/modules).
+    M=/vendor/android/vendor_dlkm/lib/modules
+    RFKILL=/vendor/lib/modules/rfkill.ko
+    # Wait for dodge-mounts.sh to finish mounting /vendor/android/vendor_dlkm.
+    n=0
+    while [ ! -f "$M/cnss2.ko" ] && [ "$n" -lt 100 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ ! -f "$M/cnss2.ko" ] || [ ! -f "$M/qca_cld3_peach_v2.ko" ] || [ ! -f "$RFKILL" ]; then
+        log "missing Wi-Fi modules (cnss2/qca_cld3_peach_v2/rfkill)"
+        return 1
+    fi
+    for mod in smem-mailbox.ko cnss_utils.ko cnss_prealloc.ko cnss_nl.ko \
+               cnss_plat_ipc_qmi_svc.ko wlan_firmware_service.ko cnss2.ko; do
+        insmod "$M/$mod" 2> /dev/null || true
+    done
+    n=0
+    while [ ! -w /sys/kernel/cnss/fs_ready ] && [ "$n" -lt 50 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ -w /sys/kernel/cnss/fs_ready ]; then
+        echo 1 > /sys/kernel/cnss/fs_ready 2> /dev/null || true
+    fi
+    insmod "$RFKILL" 2> /dev/null || true
+    for mod in cfg80211.ko rmnet_mem.ko gsim.ko ipam.ko qca_cld3_peach_v2.ko; do
+        insmod "$M/$mod" 2> /dev/null || true
+    done
+    n=0
+    while [ ! -c /dev/wlan ] && [ "$n" -lt 50 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ ! -c /dev/wlan ]; then
+        log "/dev/wlan did not appear after insmod qca_cld3_peach_v2"
+        return 1
+    fi
+    # Cold-boot calibration in cnss2 takes ~8 s; retry ON until wlan0 registers.
+    n=0
+    while [ ! -d /sys/class/net/wlan0 ] && [ "$n" -lt 25 ]; do
+        echo -n ON > /dev/wlan 2> /dev/null || true
+        sleep 1
+        n=$((n + 1))
+    done
+    if [ -d /sys/class/net/wlan0 ]; then
+        log "wlan0 is up (FastConnect 7900 peach_v2)"
+        return 0
+    fi
+    log "wlan0 did not appear within 25 s"
+    return 1
 }
 
 post_boot_setup() {
@@ -111,9 +167,17 @@ fi
 if [ ! -e /proc/asound/card0/id ]; then
     no_sound &
 fi
-if [ ! -d /sys/class/net/wlan0 ]; then
+WIFI_PID=""
+if [ ! -e "$SKIP" ] && [ ! -e /data/dodge-skip-wlan ]; then
+    bring_up_wifi &
+    WIFI_PID=$!
+else
     no_wifi &
 fi
 
 settled
+[ -n "$WIFI_PID" ] && wait "$WIFI_PID" || true
+if [ ! -d /sys/class/net/wlan0 ]; then
+    no_wifi &
+fi
 post_boot_setup

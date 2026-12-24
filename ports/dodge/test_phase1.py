@@ -281,7 +281,8 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
                 {"name": n}
                 for n in (
                     "composer_host", "allocator_host", "input_user_host",
-                    "pin_auth_host", "user_auth_host", "power_host", "camera_host",
+                    "pin_auth_host", "user_auth_host", "power_host",
+                    "wifi_host", "wpa_host", "hostapd_host", "camera_host",
                 )
             ]
         })
@@ -325,12 +326,18 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
             "/system/etc/init/wifi_hal_service.cfg",
             "/system/profile/wifi_manager_service.json",
         ):
-            self.assertIn(wifi_cfg, adapt_images.FAJITA_MODEM_CFGS)
+            self.assertNotIn(wifi_cfg, adapt_images.FAJITA_MODEM_CFGS)
+        for wifi_host in ("wifi_host", "wpa_host", "hostapd_host"):
+            self.assertIn(wifi_host, adapt_images.REQUIRED_HDI_HOSTS)
 
         bridge = (ROOT / "platform/vendor/dodge-bridge.sh").read_text()
         self.assertIn("StorageDaemon", bridge)
         self.assertIn("acm switch -i 100", bridge)
         self.assertIn("power-shell display -s 180", bridge)
+        self.assertIn("qca_cld3_peach_v2.ko", bridge)
+        self.assertIn("/vendor/lib/modules/rfkill.ko", bridge)
+        mounts = (ROOT / "platform/vendor/dodge-mounts.sh").read_text()
+        self.assertIn("WCNSS_qcom_cfg.ini", mounts)
 
         touchd = (ROOT / "platform/dodge-touchd.c").read_text()
         self.assertIn("dodge-touchscreen", touchd)
@@ -339,9 +346,12 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         subprocess.run(["bash", "-n", str(ROOT / "platform/build-turnip-a8xx.sh")], check=True)
         cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
         self.assertIn("dodge_touchd", {s["name"] for s in cfg["services"]})
+        self.assertIn("syncexec /system/bin/sh /vendor/bin/dodge-mounts.sh", cfg["jobs"][0]["cmds"])
         init_cfg = json.loads(adapt_images.build_dodge_init_cfg())
         pre_cmds = next(j["cmds"] for j in init_cfg["jobs"] if j["name"] == "pre-init")
         self.assertIn("export MESA_LOADER_DRIVER_OVERRIDE zink", pre_cmds)
+        self.assertIn("wait /dev/access_token_id 5", pre_cmds)
+        self.assertIn("load_access_token_id ", pre_cmds)
 
         sample_gcfg = json.dumps(
             {
