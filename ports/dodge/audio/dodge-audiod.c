@@ -141,6 +141,11 @@ struct pcm_config {
 
 #define SPK_INTF           "MI2S-LPAIF-RX-SECONDARY"
 #define SPK_DKV            0xA2000001u /* DEVICERX - SPEAKER */
+#define EAR_DKV            0xA2000004u /* DEVICERX - HANDSET (top aw882xx Receiver) */
+#define HPH_INTF           "CODEC_DMA-LPAIF_RXTX-RX-0"
+#define HPH_DKV            0xA2000002u /* DEVICERX - HEADPHONES (WCD939x) */
+#define BT_RX_INTF         "BTFM_PROXY-RX-0"
+#define BT_RX_DKV          0xA2000003u /* DEVICERX - BT_RX (SCO) */
 #define SPK_DPPKV          0xAC000002u /* DEVICEPP_RX - DEVICEPP_RX_AUDIO_MBDRC */
 #define SPK_SKV            0xA100000Eu /* STREAMRX - PCM_LL_PLAYBACK */
 #define SPK_IKV            1u          /* INSTANCE_1 */
@@ -148,6 +153,9 @@ struct pcm_config {
 
 #define MIC_INTF           "CODEC_DMA-LPAIF_RXTX-TX-3"
 #define MIC_DKV            0xA3000001u /* DEVICETX - SPEAKER_MIC */
+#define HSMIC_DKV          0xA3000003u /* DEVICETX - HEADPHONE_MIC */
+#define BT_TX_INTF         "BTFM_PROXY-TX-0"
+#define BT_TX_DKV          0xA3000002u /* DEVICETX - BT_TX (SCO) */
 #define MIC_SKV            0xB1000001u /* STREAMTX - PCM_RECORD */
 #define MIC_IKV            1u          /* INSTANCE_1 */
 
@@ -288,6 +296,62 @@ static const struct ctl_step g_spk_route[] = {
     { "aw_dev_1_switch",     "Enable", 0 },
 };
 
+static const struct ctl_step g_earpiece_route[] = {
+    { "Speaker_Mute_Switch", "Off",      0 },
+    { "aw_dev_1_switch",     "Disable",  0 },
+    { "aw_dev_0_prof",       "Receiver", 0 },
+    { "aw_dev_0_volume",     NULL,       0 },
+    { "aw_dev_0_switch",     "Enable",   0 },
+};
+
+static const struct ctl_step g_headset_route[] = {
+    { "aw_dev_0_switch",      "Disable",      0 },
+    { "aw_dev_1_switch",      "Disable",      0 },
+    { "RX_HPH_PWR_MODE",      "LOHIFI",       0 },
+    { "RX HPH Mode",          "CLS_H_HIFI",   0 },
+    { "RX_MACRO RX0 MUX",     "AIF1_PB",      0 },
+    { "RX_MACRO RX1 MUX",     "AIF1_PB",      0 },
+    { "RX INT0_1 MIX1 INP0",  "RX0",          0 },
+    { "RX INT1_1 MIX1 INP0",  "RX1",          0 },
+    { "RX INT0 DEM MUX",      "CLSH_DSM_OUT", 0 },
+    { "RX INT1 DEM MUX",      "CLSH_DSM_OUT", 0 },
+    { "HPHL Compander",       NULL,           1 },
+    { "HPHR Compander",       NULL,           1 },
+    { "HPHL XTALK",           NULL,           1 },
+    { "HPHR XTALK",           NULL,           1 },
+    { "HPHL_RDAC Switch",     NULL,           1 },
+    { "HPHR_RDAC Switch",     NULL,           1 },
+    { "RX_RX0 Digital Volume", NULL,          82 },
+    { "RX_RX1 Digital Volume", NULL,          82 },
+    { "HPHL Volume",          NULL,           16 },
+    { "HPHR Volume",          NULL,           16 },
+};
+
+static const struct ctl_step g_headset_mic_route[] = {
+    { "TX DEC0 MUX",            "SWR_MIC",     0 },
+    { "TX SMIC MUX0",           "SWR_MIC5",    0 },
+    { "DEC0_BCS Switch",        NULL,          1 },
+    { "TX_AIF1_CAP Mixer DEC0", NULL,          1 },
+    { "ADC2 MUX",               "CH2_AMIC2",   0 },
+    { "ADC2 ChMap",             "SWRM_TX2_CH2", 0 },
+    { "MBHC ChMap",             "SWRM_TX1_CH3", 0 },
+    { "TX1 MODE",               "ADC_LP",      0 },
+    { "BCS Channel",            "CH2",         0 },
+    { "ADC2_MIXER Switch",      NULL,          1 },
+    { "AMIC2_MIXER Switch",     NULL,          1 },
+    { "ADC2 Volume",            NULL,          10 },
+    { "TX_DEC0 Volume",         NULL,          84 },
+};
+
+static int find_usb_audio_card(int is_capture) {
+    for (int card = 1; card <= 7; card++) {
+        char path[48];
+        snprintf(path, sizeof(path), "/dev/snd/pcmC%dD0%c", card, is_capture ? 'c' : 'p');
+        if (access(path, F_OK) == 0) return card;
+    }
+    return -1;
+}
+
 static const struct ctl_step g_mic_route[] = {
     { "TX_AIF1_CAP Mixer DEC0", NULL,      1 },
     { "TX DEC0 MUX",            "SWR_MIC", 0 },
@@ -342,6 +406,9 @@ struct play_state {
     int         connected;
     int         started;
     int         owner_fd;
+    uint32_t    route;
+    int         direct_usb;
+    char        active_intf[48];
     uint32_t    in_channels;
     uint32_t    in_bits;
     uint8_t     carry[DODGE_AUDIO_PERIOD_B];
@@ -353,6 +420,9 @@ struct cap_state {
     int         connected;
     int         started;
     int         owner_fd;
+    uint32_t    route;
+    int         direct_usb;
+    char        active_intf[48];
     uint32_t    out_channels;
     uint32_t    out_bits;
 };
@@ -369,55 +439,83 @@ static void play_close_locked(void) {
         (void)pcm_close(g_play.pcm);
         g_play.pcm = NULL;
     }
-    if (g_play.connected && g_mixer100) {
+    if (g_play.connected && g_mixer100 && g_play.active_intf[0]) {
         pthread_mutex_lock(&g_mixer_mu);
-        (void)connect_agm_audio_intf_to_stream(g_mixer100, AGM_PLAY_DEV, SPK_INTF, 0, 0);
+        (void)connect_agm_audio_intf_to_stream(g_mixer100, AGM_PLAY_DEV,
+                                               g_play.active_intf, 0, 0);
         pthread_mutex_unlock(&g_mixer_mu);
         g_play.connected = 0;
     }
+    g_play.active_intf[0] = '\0';
+    g_play.direct_usb = 0;
     g_play.carry_len = 0;
     g_play.owner_fd = -1;
 }
 
-static int play_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
-    play_close_locked();
-
-    if (channels < 1 || channels > 2) channels = 2;
-    if (bits != 8 && bits != 16 && bits != 24 && bits != 32) bits = 16;
+static int play_open_agm_locked(uint32_t route) {
+    const char *intf = SPK_INTF;
+    uint32_t dkv = SPK_DKV;
+    uint32_t dppkv = SPK_DPPKV;
+    uint32_t dcfg_ch = 2;
+    uint32_t dcfg_bits = 32;
+    uint32_t dcfg_rate = DODGE_AUDIO_RATE;
 
     pthread_mutex_lock(&g_mixer_mu);
-    apply_hw_route(g_spk_route, sizeof(g_spk_route) / sizeof(g_spk_route[0]));
+    if (route == DODGE_PLAY_EARPIECE) {
+        intf = SPK_INTF;
+        dkv = EAR_DKV;
+        dppkv = SPK_DPPKV;
+        dcfg_ch = 2;
+        dcfg_bits = 32;
+        apply_hw_route(g_earpiece_route, sizeof(g_earpiece_route) / sizeof(g_earpiece_route[0]));
+    } else if (route == DODGE_PLAY_HEADSET) {
+        intf = HPH_INTF;
+        dkv = HPH_DKV;
+        dppkv = SPK_DPPKV;
+        dcfg_ch = 2;
+        dcfg_bits = 24;
+        apply_hw_route(g_headset_route, sizeof(g_headset_route) / sizeof(g_headset_route[0]));
+    } else if (route == DODGE_PLAY_BT_SCO) {
+        intf = BT_RX_INTF;
+        dkv = BT_RX_DKV;
+        dppkv = SPK_DPPKV;
+        dcfg_ch = 1;
+        dcfg_bits = 16;
+        dcfg_rate = 8000;
+    } else {
+        apply_hw_route(g_spk_route, sizeof(g_spk_route) / sizeof(g_spk_route[0]));
+    }
 
     struct device_config dcfg;
     memset(&dcfg, 0, sizeof(dcfg));
-    strncpy(dcfg.name, SPK_INTF, sizeof(dcfg.name) - 1);
-    dcfg.rate = DODGE_AUDIO_RATE;
-    dcfg.ch = 2;
-    dcfg.bits = 32;
+    strncpy(dcfg.name, intf, sizeof(dcfg.name) - 1);
+    dcfg.rate = dcfg_rate;
+    dcfg.ch = dcfg_ch;
+    dcfg.bits = dcfg_bits;
     dcfg.format = -1;
 
-    int rc = set_agm_device_media_config(g_mixer100, SPK_INTF, &dcfg);
+    int rc = set_agm_device_media_config(g_mixer100, intf, &dcfg);
     if (rc == 0)
-        rc = set_agm_audio_intf_metadata(g_mixer100, SPK_INTF, SPK_DKV, 0,
+        rc = set_agm_audio_intf_metadata(g_mixer100, intf, dkv, 0,
                                          dcfg.rate, dcfg.bits, SPK_SKV);
     if (rc == 0)
         rc = set_agm_stream_metadata(g_mixer100, AGM_PLAY_DEV, SPK_SKV, 0, 0, SPK_IKV);
     if (rc == 0)
         rc = set_agm_streamdevice_metadata(g_mixer100, AGM_PLAY_DEV, SPK_SKV, 0, 0,
-                                           SPK_INTF, SPK_DPPKV);
+                                           intf, dppkv);
     if (rc == 0)
-        rc = connect_agm_audio_intf_to_stream(g_mixer100, AGM_PLAY_DEV, SPK_INTF, 0, 1);
+        rc = connect_agm_audio_intf_to_stream(g_mixer100, AGM_PLAY_DEV, intf, 0, 1);
     if (rc == 0) {
         /*
-         * SM8750 SPEAKER LL+MBDRC graph places a Device MFC (tag 0xC0000019)
-         * ahead of MI2S-LPAIF-RX-SECONDARY (32-bit I2S_SINK). Configuring its
-         * output media format to match dcfg (48 kHz / 2 ch / 32-bit) is
-         * required so audio reaches the dual aw882xx smart PAs.
+         * SM8750 SPEAKER/HANDSET LL+MBDRC graph places a Device MFC
+         * (tag 0xC0000019) ahead of MI2S-LPAIF-RX-SECONDARY (32-bit I2S_SINK).
+         * Configuring its output media format to match dcfg ensures audio
+         * reaches the aw882xx smart PAs (or WCD939x when present).
          */
         uint32_t mfc_miid = 0;
-        if (agm_mixer_get_miid(g_mixer100, AGM_PLAY_DEV, SPK_INTF, 0,
+        if (agm_mixer_get_miid(g_mixer100, AGM_PLAY_DEV, intf, 0,
                                TAG_DEVICE_MFC, &mfc_miid) == 0 && mfc_miid != 0) {
-            int mrc = configure_mfc(g_mixer100, AGM_PLAY_DEV, SPK_INTF,
+            int mrc = configure_mfc(g_mixer100, AGM_PLAY_DEV, intf,
                                     TAG_DEVICE_MFC, 0,
                                     dcfg.rate, dcfg.ch, dcfg.bits, mfc_miid);
             if (mrc != 0) {
@@ -429,11 +527,21 @@ static int play_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
     pthread_mutex_unlock(&g_mixer_mu);
 
     if (rc != 0) {
-        dlog("dodge-audiod: speaker AGM setup failed rc=%d", rc);
+        dlog("dodge-audiod: AGM play route=%u (%s) setup failed rc=%d", route, intf, rc);
         return -1;
     }
+    strncpy(g_play.active_intf, intf, sizeof(g_play.active_intf) - 1);
     g_play.connected = 1;
+    return 0;
+}
 
+static int play_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
+    play_close_locked();
+
+    if (channels < 1 || channels > 2) channels = 2;
+    if (bits != 8 && bits != 16 && bits != 24 && bits != 32) bits = 16;
+
+    uint32_t route = g_play.route;
     struct pcm_config pcfg;
     memset(&pcfg, 0, sizeof(pcfg));
     pcfg.channels = DODGE_AUDIO_CHANNELS;
@@ -442,12 +550,48 @@ static int play_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
     pcfg.period_count = DODGE_AUDIO_PERIOD_CNT;
     pcfg.format = PCM_FORMAT_S16_LE;
 
+    if (route == DODGE_PLAY_USB) {
+        int usb_card = find_usb_audio_card(0);
+        if (usb_card >= 1) {
+            g_play.pcm = pcm_open((unsigned int)usb_card, 0, PCM_OUT, &pcfg);
+            if (g_play.pcm && pcm_is_ready(g_play.pcm)) {
+                g_play.direct_usb = 1;
+                g_play.in_channels = channels;
+                g_play.in_bits = bits;
+                g_play.carry_len = 0;
+                g_play.started = 0;
+                g_play.owner_fd = owner_fd;
+                dlog("dodge-audiod: opened USB audio playback card=%d", usb_card);
+                return 0;
+            }
+            if (g_play.pcm) {
+                (void)pcm_close(g_play.pcm);
+                g_play.pcm = NULL;
+            }
+        }
+        route = DODGE_PLAY_SPEAKER;
+    }
+
+    if (play_open_agm_locked(route) != 0) {
+        if (route == DODGE_PLAY_SPEAKER || play_open_agm_locked(DODGE_PLAY_SPEAKER) != 0)
+            return -1;
+        route = DODGE_PLAY_SPEAKER;
+    }
+
     g_play.pcm = pcm_open(AGM_CARD, AGM_PLAY_DEV, PCM_OUT, &pcfg);
     if (!g_play.pcm || !pcm_is_ready(g_play.pcm)) {
-        dlog("dodge-audiod: speaker pcm_open failed: %s",
-             g_play.pcm ? pcm_get_error(g_play.pcm) : "null");
+        dlog("dodge-audiod: play pcm_open(route=%u) failed: %s",
+             route, g_play.pcm ? pcm_get_error(g_play.pcm) : "null");
         play_close_locked();
-        return -1;
+        if (route != DODGE_PLAY_SPEAKER && play_open_agm_locked(DODGE_PLAY_SPEAKER) == 0) {
+            g_play.pcm = pcm_open(AGM_CARD, AGM_PLAY_DEV, PCM_OUT, &pcfg);
+            if (!g_play.pcm || !pcm_is_ready(g_play.pcm)) {
+                play_close_locked();
+                return -1;
+            }
+        } else {
+            return -1;
+        }
     }
     g_play.in_channels = channels;
     g_play.in_bits = bits;
@@ -551,13 +695,68 @@ static void cap_close_locked(void) {
         (void)pcm_close(g_cap.pcm);
         g_cap.pcm = NULL;
     }
-    if (g_cap.connected && g_mixer100) {
+    if (g_cap.connected && g_mixer100 && g_cap.active_intf[0]) {
         pthread_mutex_lock(&g_mixer_mu);
-        (void)connect_agm_audio_intf_to_stream(g_mixer100, AGM_CAP_DEV, MIC_INTF, 0, 0);
+        (void)connect_agm_audio_intf_to_stream(g_mixer100, AGM_CAP_DEV,
+                                               g_cap.active_intf, 0, 0);
         pthread_mutex_unlock(&g_mixer_mu);
         g_cap.connected = 0;
     }
+    g_cap.active_intf[0] = '\0';
+    g_cap.direct_usb = 0;
     g_cap.owner_fd = -1;
+}
+
+static int cap_open_agm_locked(uint32_t route) {
+    const char *intf = MIC_INTF;
+    uint32_t dkv = MIC_DKV;
+    uint32_t dcfg_ch = 2;
+    uint32_t dcfg_bits = 24;
+    uint32_t dcfg_rate = DODGE_AUDIO_RATE;
+
+    pthread_mutex_lock(&g_mixer_mu);
+    if (route == DODGE_CAP_HEADSET_MIC) {
+        intf = MIC_INTF;
+        dkv = HSMIC_DKV;
+        dcfg_ch = 1;
+        dcfg_bits = 24;
+        apply_hw_route(g_headset_mic_route,
+                       sizeof(g_headset_mic_route) / sizeof(g_headset_mic_route[0]));
+    } else if (route == DODGE_CAP_BT_SCO_MIC) {
+        intf = BT_TX_INTF;
+        dkv = BT_TX_DKV;
+        dcfg_ch = 1;
+        dcfg_bits = 16;
+        dcfg_rate = 8000;
+    } else {
+        apply_hw_route(g_mic_route, sizeof(g_mic_route) / sizeof(g_mic_route[0]));
+    }
+
+    struct device_config dcfg;
+    memset(&dcfg, 0, sizeof(dcfg));
+    strncpy(dcfg.name, intf, sizeof(dcfg.name) - 1);
+    dcfg.rate = dcfg_rate;
+    dcfg.ch = dcfg_ch;
+    dcfg.bits = dcfg_bits;
+    dcfg.format = -1;
+
+    int rc = set_agm_device_media_config(g_mixer100, intf, &dcfg);
+    if (rc == 0)
+        rc = set_agm_audio_intf_metadata(g_mixer100, intf, dkv, 1,
+                                         dcfg.rate, dcfg.bits, MIC_SKV);
+    if (rc == 0)
+        rc = set_agm_capture_stream_metadata(g_mixer100, AGM_CAP_DEV, MIC_SKV, 1, 0, MIC_IKV);
+    if (rc == 0)
+        rc = connect_agm_audio_intf_to_stream(g_mixer100, AGM_CAP_DEV, intf, 0, 1);
+    pthread_mutex_unlock(&g_mixer_mu);
+
+    if (rc != 0) {
+        dlog("dodge-audiod: AGM cap route=%u (%s) setup failed rc=%d", route, intf, rc);
+        return -1;
+    }
+    strncpy(g_cap.active_intf, intf, sizeof(g_cap.active_intf) - 1);
+    g_cap.connected = 1;
+    return 0;
 }
 
 static int cap_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
@@ -566,33 +765,7 @@ static int cap_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
     if (channels < 1 || channels > 2) channels = 2;
     if (bits != 16) bits = 16;
 
-    pthread_mutex_lock(&g_mixer_mu);
-    apply_hw_route(g_mic_route, sizeof(g_mic_route) / sizeof(g_mic_route[0]));
-
-    struct device_config dcfg;
-    memset(&dcfg, 0, sizeof(dcfg));
-    strncpy(dcfg.name, MIC_INTF, sizeof(dcfg.name) - 1);
-    dcfg.rate = DODGE_AUDIO_RATE;
-    dcfg.ch = 2;
-    dcfg.bits = 24;
-    dcfg.format = -1;
-
-    int rc = set_agm_device_media_config(g_mixer100, MIC_INTF, &dcfg);
-    if (rc == 0)
-        rc = set_agm_audio_intf_metadata(g_mixer100, MIC_INTF, MIC_DKV, 1,
-                                         dcfg.rate, dcfg.bits, MIC_SKV);
-    if (rc == 0)
-        rc = set_agm_capture_stream_metadata(g_mixer100, AGM_CAP_DEV, MIC_SKV, 1, 0, MIC_IKV);
-    if (rc == 0)
-        rc = connect_agm_audio_intf_to_stream(g_mixer100, AGM_CAP_DEV, MIC_INTF, 0, 1);
-    pthread_mutex_unlock(&g_mixer_mu);
-
-    if (rc != 0) {
-        dlog("dodge-audiod: mic AGM setup failed rc=%d", rc);
-        return -1;
-    }
-    g_cap.connected = 1;
-
+    uint32_t route = g_cap.route;
     struct pcm_config pcfg;
     memset(&pcfg, 0, sizeof(pcfg));
     pcfg.channels = DODGE_AUDIO_CHANNELS;
@@ -601,12 +774,47 @@ static int cap_open_locked(int owner_fd, uint32_t channels, uint32_t bits) {
     pcfg.period_count = DODGE_AUDIO_PERIOD_CNT;
     pcfg.format = PCM_FORMAT_S16_LE;
 
+    if (route == DODGE_CAP_USB_MIC) {
+        int usb_card = find_usb_audio_card(1);
+        if (usb_card >= 1) {
+            g_cap.pcm = pcm_open((unsigned int)usb_card, 0, PCM_IN, &pcfg);
+            if (g_cap.pcm && pcm_is_ready(g_cap.pcm)) {
+                g_cap.direct_usb = 1;
+                g_cap.out_channels = channels;
+                g_cap.out_bits = bits;
+                g_cap.started = 0;
+                g_cap.owner_fd = owner_fd;
+                dlog("dodge-audiod: opened USB audio capture card=%d", usb_card);
+                return 0;
+            }
+            if (g_cap.pcm) {
+                (void)pcm_close(g_cap.pcm);
+                g_cap.pcm = NULL;
+            }
+        }
+        route = DODGE_CAP_MIC;
+    }
+
+    if (cap_open_agm_locked(route) != 0) {
+        if (route == DODGE_CAP_MIC || cap_open_agm_locked(DODGE_CAP_MIC) != 0)
+            return -1;
+        route = DODGE_CAP_MIC;
+    }
+
     g_cap.pcm = pcm_open(AGM_CARD, AGM_CAP_DEV, PCM_IN, &pcfg);
     if (!g_cap.pcm || !pcm_is_ready(g_cap.pcm)) {
-        dlog("dodge-audiod: mic pcm_open failed: %s",
-             g_cap.pcm ? pcm_get_error(g_cap.pcm) : "null");
+        dlog("dodge-audiod: cap pcm_open(route=%u) failed: %s",
+             route, g_cap.pcm ? pcm_get_error(g_cap.pcm) : "null");
         cap_close_locked();
-        return -1;
+        if (route != DODGE_CAP_MIC && cap_open_agm_locked(DODGE_CAP_MIC) == 0) {
+            g_cap.pcm = pcm_open(AGM_CARD, AGM_CAP_DEV, PCM_IN, &pcfg);
+            if (!g_cap.pcm || !pcm_is_ready(g_cap.pcm)) {
+                cap_close_locked();
+                return -1;
+            }
+        } else {
+            return -1;
+        }
     }
     g_cap.out_channels = channels;
     g_cap.out_bits = bits;
@@ -752,6 +960,25 @@ static void *client_thread(void *arg) {
             if (send_full(fd, &rsp, sizeof(rsp)) != 0) goto out;
             break;
 
+        case DODGE_AUD_PLAY_ROUTE:
+            pthread_mutex_lock(&g_play_mu);
+            if (req.arg1 <= DODGE_PLAY_BT_SCO && g_play.route != req.arg1) {
+                int was_open = (g_play.pcm != NULL && g_play.owner_fd == fd);
+                uint32_t ch = g_play.in_channels ? g_play.in_channels : DODGE_AUDIO_CHANNELS;
+                uint32_t bits = g_play.in_bits ? g_play.in_bits : DODGE_AUDIO_BITS;
+                g_play.route = req.arg1;
+                if (was_open) {
+                    rsp.status = play_open_locked(fd, ch, bits);
+                } else {
+                    rsp.status = 0;
+                }
+            } else {
+                rsp.status = 0;
+            }
+            pthread_mutex_unlock(&g_play_mu);
+            if (send_full(fd, &rsp, sizeof(rsp)) != 0) goto out;
+            break;
+
         case DODGE_AUD_CAP_OPEN:
             pthread_mutex_lock(&g_cap_mu);
             rsp.status = cap_open_locked(fd, req.arg2, req.arg3);
@@ -787,6 +1014,25 @@ static void *client_thread(void *arg) {
             pthread_mutex_lock(&g_cap_mu);
             if (g_cap.owner_fd == fd) cap_close_locked();
             rsp.status = 0;
+            pthread_mutex_unlock(&g_cap_mu);
+            if (send_full(fd, &rsp, sizeof(rsp)) != 0) goto out;
+            break;
+
+        case DODGE_AUD_CAP_ROUTE:
+            pthread_mutex_lock(&g_cap_mu);
+            if (req.arg1 <= DODGE_CAP_BT_SCO_MIC && g_cap.route != req.arg1) {
+                int was_open = (g_cap.pcm != NULL && g_cap.owner_fd == fd);
+                uint32_t ch = g_cap.out_channels ? g_cap.out_channels : DODGE_AUDIO_CHANNELS;
+                uint32_t bits = g_cap.out_bits ? g_cap.out_bits : DODGE_AUDIO_BITS;
+                g_cap.route = req.arg1;
+                if (was_open) {
+                    rsp.status = cap_open_locked(fd, ch, bits);
+                } else {
+                    rsp.status = 0;
+                }
+            } else {
+                rsp.status = 0;
+            }
             pthread_mutex_unlock(&g_cap_mu);
             if (send_full(fd, &rsp, sizeof(rsp)) != 0) goto out;
             break;

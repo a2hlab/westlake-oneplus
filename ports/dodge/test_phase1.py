@@ -162,12 +162,20 @@ class Phase1BootAndSuperTests(unittest.TestCase):
             "platform/vendor/dodge-mounts.sh",
             "platform/vendor/dodge-bridge.sh",
             "platform/vendor/dodge-android-root.sh",
+            "camera/vendor/bin/dodge-camd.sh",
+            "camera/vendor/bin/dodge-camera-host.sh",
         ):
             subprocess.run(["sh", "-n", str(ROOT / rel)], check=True)
-        subprocess.run(["bash", "-n", str(ROOT / "audio/build-audio.sh")], check=True)
-        subprocess.run(["bash", "-n", str(ROOT / "vibrator/build-vibrator.sh")], check=True)
-        subprocess.run(["bash", "-n", str(ROOT / "bt/build-bt.sh")], check=True)
-        subprocess.run(["bash", "-n", str(ROOT / "sensors/build-sensors.sh")], check=True)
+        for rel in (
+            "audio/build-audio.sh",
+            "vibrator/build-vibrator.sh",
+            "bt/build-bt.sh",
+            "sensors/build-sensors.sh",
+            "gnss/build-gnss.sh",
+            "venc/build-venc.sh",
+            "camera/build-camd.sh",
+        ):
+            subprocess.run(["bash", "-n", str(ROOT / rel)], check=True)
         cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
         self.assertEqual(cfg["jobs"][0]["name"], "pre-init")
         self.assertEqual(cfg["services"][0]["name"], "dodge_bridge")
@@ -287,9 +295,11 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
                 for n in (
                     "composer_host", "allocator_host", "input_user_host",
                     "pin_auth_host", "user_auth_host", "power_host",
-                    "audio_host", "wifi_host", "wpa_host", "hostapd_host",
-                    "vibrator_host", "blue_host", "sensor_host",
-                    "camera_host",
+                    "audio_host", "a2dp_host", "wifi_host", "wpa_host",
+                    "hostapd_host", "vibrator_host", "blue_host",
+                    "sensor_host", "location_host", "riladapter_host",
+                    "fingerprint_auth_host", "camera_host",
+                    "unused_dummy_host",
                 )
             ]
         })
@@ -297,6 +307,10 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
         self.assertEqual({s["name"] for s in filtered["services"]}, adapt_images.REQUIRED_HDI_HOSTS)
         vib = next(s for s in filtered["services"] if s["name"] == "vibrator_host")
         self.assertIn("input", vib["gid"])
+        cam = next(s for s in filtered["services"] if s["name"] == "camera_host")
+        self.assertEqual(cam["path"][1], "/vendor/bin/dodge-camera-host.sh")
+        for g in ("uhdf_driver", "vendor_mpp_driver", "vcodec"):
+            self.assertIn(g, cam["gid"])
 
     def test_rebuild_display_libs_ninja_target_parser(self):
         ninja = "build lib.unstripped/vendor/libdisplay_composer_vendor.z.so: solink foo.o\n"
@@ -541,6 +555,97 @@ class Phase1ImageAdaptationTests(unittest.TestCase):
 
         adapt_src = (ROOT / "platform/adapt_images.py").read_text()
         for tok in ('"/lib64/libhdi_vibrator.z.so"', '"/lib64/libbt_vendor.z.so"', '"/lib64/libhdi_sensor.z.so"', '"/bin/dodge-btd"'):
+            self.assertIn(tok, adapt_src)
+
+    def test_audio_routes_modem_gnss_ril_nfc_fp_venc_camera_and_power(self):
+        import xml.etree.ElementTree as ET
+
+        # 1. Multi-route audio policy + protocol
+        pol = ET.fromstring((ROOT / "platform/vendor/audio_policy_config.xml").read_text())
+        self.assertEqual(pol.tag, "audioPolicyConfiguration")
+        self.assertIn("a2dp_host", adapt_images.REQUIRED_HDI_HOSTS)
+        aud_proto = (ROOT / "audio/dodge_audio_proto.h").read_text()
+        for tok in (
+            "DODGE_PLAY_EARPIECE",
+            "DODGE_PLAY_HEADSET",
+            "DODGE_PLAY_USB",
+            "DODGE_PLAY_BT_SCO",
+            "DODGE_CAP_HEADSET_MIC",
+            "DODGE_CAP_USB_MIC",
+            "DODGE_CAP_BT_SCO_MIC",
+        ):
+            self.assertIn(tok, aud_proto)
+
+        # 2. RAM-backed modem, GNSS, RIL, NFC, fingerprint, Iris35 H.264 encoder
+        for host in ("location_host", "riladapter_host", "fingerprint_auth_host", "camera_host"):
+            self.assertIn(host, adapt_images.REQUIRED_HDI_HOSTS)
+        prod = adapt_images.build_dodge_product_para()
+        self.assertIn("const.sys.radio.vendorlib.path=/vendor/lib64/libril_vendor.z.so\n", prod)
+        self.assertIn("const.telephony.ril.attty.path=/dev/at_mdm0\n", prod)
+
+        aroot = (ROOT / "platform/vendor/dodge-android-root.sh").read_text()
+        for tok in ("/dev/rmt_ram", "modemst1", "oplusstanvbk_b", "rfs hlos_rfs camera fingerprint"):
+            self.assertIn(tok, aroot)
+
+        cfg = json.loads((ROOT / "platform/vendor/dodge_bridge.cfg").read_text())
+        svcs = {s["name"]: s for s in cfg["services"]}
+        for name in ("dodge_rmt_storage", "dodge_tftp_server", "dodge_camd"):
+            self.assertIn(name, svcs)
+
+        bridge = (ROOT / "platform/vendor/dodge-bridge.sh").read_text()
+        for tok in (
+            "bring_up_modem()",
+            "remoteproc1/state",
+            "chown root:riladapter_host /dev/at_mdm0",
+            "bring_up_peripherals()",
+            "nxp-nci.ko",
+            "msm_video.ko",
+            "camera.ko",
+            "camera_extension.ko",
+            "msm-eva.ko",
+            "chown camera_host:vcodec /dev/video33",
+            "mount -o bind /vendor/sys_prod /sys_prod",
+            "/data/dodge-allow-suspend",
+        ):
+            self.assertIn(tok, bridge)
+
+        gnss = (ROOT / "gnss/dodge_gnss_adapter.c").read_text()
+        self.assertIn("GnssVendorInterface", gnss)
+        venc = (ROOT / "venc/dodge_venc.c").read_text()
+        self.assertIn("/dev/video33", venc)
+        avc = (ROOT / "venc/avcenc_ohos.c").read_text()
+        for sym in ("InitEncoder", "EncodeProcess", "ReleaseEncoder"):
+            self.assertIn(sym, avc)
+
+        # 3. Camera daemon, SnapAlloc shim, VDI, profiles, and adapt_images wiring
+        camd = (ROOT / "camera/android/dodge_camd.c").read_text()
+        for tok in (
+            "/odm/lib64/hw/camera.oemlayer.so",
+            "on_request_stream_buffers",
+            "on_return_stream_buffers",
+            "vendor.qti.hardware.display.allocator-service",
+        ):
+            self.assertIn(tok, camd)
+        gr = (ROOT / "camera/android/gralloc_shim.cpp").read_text()
+        self.assertIn("GrallocSnapHelper", gr)
+        vdi = (ROOT / "camera/vdi/dodge_camera_vdi.cpp").read_text()
+        self.assertIn("HDF_VDI_INIT(g_dodgeCameraVdi)", vdi)
+        profs = json.loads((ROOT / "camera/vendor/sys_prod/etc/camera/CameraProfiles.json").read_text())
+        self.assertEqual(profs["version"], "v2")
+        self.assertEqual(len(profs["cameraCapability"]), 2)
+
+        adapt_src = (ROOT / "platform/adapt_images.py").read_text()
+        for tok in (
+            '"/etc/audio/audio_policy_config.xml"',
+            '"/lib64/vendorGnssAdapter.so"',
+            '"/lib64/passthrough/indirect/libavcenc_ohos.z.so"',
+            '"/lib64/libcamera_host_vdi_impl_1.0.z.so"',
+            '"/etc/hdfconfig/camera_host_config.hcb"',
+            '"/bin/dodge-camd"',
+            '"/bin/dodge-camd.sh"',
+            '"/bin/dodge-camera-host.sh"',
+            '"/sys_prod/etc/camera/CameraProfiles.json"',
+        ):
             self.assertIn(tok, adapt_src)
 
     @unittest.skipUnless(INSPECT_BIN.is_file(), "requires built inspect-dodge")

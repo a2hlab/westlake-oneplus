@@ -24,6 +24,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 VENDOR_SRC = HERE / "vendor"
+CAMERA_SRC = HERE.parent / "camera"
 
 FAJITA_MODEM_CFGS = (
     "/system/etc/init/rmtfs.cfg",
@@ -57,12 +58,17 @@ REQUIRED_HDI_HOSTS = {
     "user_auth_host",
     "power_host",
     "audio_host",
+    "a2dp_host",
     "wifi_host",
     "wpa_host",
     "hostapd_host",
     "vibrator_host",
     "blue_host",
     "sensor_host",
+    "location_host",
+    "riladapter_host",
+    "fingerprint_auth_host",
+    "camera_host",
 }
 
 ANDROID_MOUNT_DIRS = (
@@ -188,6 +194,8 @@ def build_dodge_product_para() -> str:
         "const.product.name=OnePlus 13\n"
         "const.product.manufacturer=OnePlus\n"
         "const.distributed_file_property.enabled=false\n"
+        "const.sys.radio.vendorlib.path=/vendor/lib64/libril_vendor.z.so\n"
+        "const.telephony.ril.attty.path=/dev/at_mdm0\n"
     )
 
 
@@ -211,6 +219,20 @@ def filter_hdf_devhost(fajita_hdf_text: str) -> str:
             gids = list(s.get("gid", ["vibrator_host"]))
             if "input" not in gids:
                 gids.append("input")
+            s["gid"] = gids
+        elif s["name"] == "camera_host":
+            s["path"] = [
+                "/system/bin/sh",
+                "/vendor/bin/dodge-camera-host.sh",
+                "-i",
+                "9",
+                "-n",
+                "camera_host",
+            ]
+            gids = list(s.get("gid", ["camera_host"]))
+            for g in ("uhdf_driver", "vendor_mpp_driver", "vcodec"):
+                if g not in gids:
+                    gids.append(g)
             s["gid"] = gids
     return json.dumps(hosts, indent=2) + "\n"
 
@@ -334,6 +356,12 @@ def adapt_vendor_image(
     btd_bin: Path | None = None,
     bt_vendor_so: Path | None = None,
     sensor_so: Path | None = None,
+    gnss_so: Path | None = None,
+    avcenc_so: Path | None = None,
+    camd_bin: Path | None = None,
+    cam_stubs_dir: Path | None = None,
+    cam_vdi_so: Path | None = None,
+    cam_hcb: Path | None = None,
 ) -> None:
     out_vendor.parent.mkdir(parents=True, exist_ok=True)
     vendor_etc = oh_package / "vendor/etc"
@@ -401,9 +429,30 @@ def adapt_vendor_image(
             "/etc/param/product_dodge.para": build_dodge_product_para().encode(),
             "/etc/init/dodge_bridge.cfg": (VENDOR_SRC / "dodge_bridge.cfg").read_bytes(),
             "/etc/audio/audio_volume_config.xml": (VENDOR_SRC / "audio_volume_config.xml").read_bytes(),
+            "/etc/audio/audio_policy_config.xml": (VENDOR_SRC / "audio_policy_config.xml").read_bytes(),
         }
+        if cam_hcb is not None:
+            etc_files["/etc/hdfconfig/camera_host_config.hcb"] = cam_hcb.read_bytes()
         for path, payload in etc_files.items():
             add_file(path, payload, 0o644, 0, 0, etc_label)
+
+        # CameraProfiles.json mounted onto /sys_prod by dodge-bridge.sh
+        cam_profiles = CAMERA_SRC / "vendor/sys_prod/etc/camera/CameraProfiles.json"
+        if cam_profiles.is_file():
+            for d in ("/sys_prod", "/sys_prod/etc", "/sys_prod/etc/camera"):
+                if "Inode:" not in run_debugfs(img, f"stat {d}"):
+                    cmds.append(f"mkdir {d}")
+                cmds.extend(
+                    [
+                        f"sif {d} mode 040755",
+                        f"sif {d} uid 0",
+                        f"sif {d} gid 0",
+                        f"ea_set -f {dir_label} {d} security.selinux",
+                    ]
+                )
+            cam_prof_bytes = cam_profiles.read_bytes()
+            add_file("/sys_prod/etc/camera/CameraProfiles.json", cam_prof_bytes, 0o644, 0, 0, etc_label)
+            etc_files["/sys_prod/etc/camera/CameraProfiles.json"] = cam_prof_bytes
 
         # Symlink qcom & sun aliases to dodge so vendor_boot's androidboot.hardware=qcom matches.
         for alias, target in (
@@ -421,11 +470,13 @@ def adapt_vendor_image(
                 ]
             )
 
-        # Vendor bridge scripts & optional touchscreen / RTC / AudioReach helpers
+        # Vendor bridge scripts & optional touchscreen / RTC / AudioReach / Camera helpers
         bin_files = {
             "/bin/dodge-mounts.sh": (VENDOR_SRC / "dodge-mounts.sh").read_bytes(),
             "/bin/dodge-bridge.sh": (VENDOR_SRC / "dodge-bridge.sh").read_bytes(),
             "/bin/dodge-android-root.sh": (VENDOR_SRC / "dodge-android-root.sh").read_bytes(),
+            "/bin/dodge-camd.sh": (CAMERA_SRC / "vendor/bin/dodge-camd.sh").read_bytes(),
+            "/bin/dodge-camera-host.sh": (CAMERA_SRC / "vendor/bin/dodge-camera-host.sh").read_bytes(),
         }
         if touchd_bin is not None:
             bin_files["/bin/dodge-touchd"] = touchd_bin.read_bytes()
@@ -435,10 +486,13 @@ def adapt_vendor_image(
             bin_files["/bin/dodge-audiod"] = audiod_bin.read_bytes()
         if btd_bin is not None:
             bin_files["/bin/dodge-btd"] = btd_bin.read_bytes()
+        if camd_bin is not None:
+            bin_files["/bin/dodge-camd"] = camd_bin.read_bytes()
         for path, payload in bin_files.items():
             add_file(path, payload, 0o755, 0, 2000, bin_label)
 
-        # Optional patched Qualcomm DRM display libs, Turnip Vulkan ICD, Audio, Vibrator, BT & Sensor HALs
+        # Optional patched Qualcomm DRM display libs, Turnip Vulkan ICD, Audio, Vibrator,
+        # BT, Sensor, GNSS, Hardware H.264 Encoder, and Camera VDI HALs
         optional_libs = {
             "/lib64/libdisplay_composer_vendor.z.so": composer_so,
             "/lib64/passthrough/libdisplay_buffer_vendor.z.so": buffer_so,
@@ -448,6 +502,9 @@ def adapt_vendor_image(
             "/lib64/libhdi_vibrator.z.so": vibrator_so,
             "/lib64/libbt_vendor.z.so": bt_vendor_so,
             "/lib64/libhdi_sensor.z.so": sensor_so,
+            "/lib64/vendorGnssAdapter.so": gnss_so,
+            "/lib64/passthrough/indirect/libavcenc_ohos.z.so": avcenc_so,
+            "/lib64/libcamera_host_vdi_impl_1.0.z.so": cam_vdi_so,
         }
         verified_reads: dict[str, bytes] = {**etc_files, **bin_files}
         for img_path, src_path in optional_libs.items():
@@ -455,6 +512,26 @@ def adapt_vendor_image(
                 payload = src_path.read_bytes()
                 add_file(img_path, payload, 0o644, 0, 0, lib_label)
                 verified_reads[img_path] = payload
+
+        # Optional Android-side camera stand-in libraries (/vendor/lib64/android-camera/)
+        if cam_stubs_dir is not None:
+            if "Inode:" not in run_debugfs(img, "stat /lib64/android-camera"):
+                cmds.append("mkdir /lib64/android-camera")
+            cmds.extend(
+                [
+                    "sif /lib64/android-camera mode 040755",
+                    "sif /lib64/android-camera uid 0",
+                    "sif /lib64/android-camera gid 0",
+                    f"ea_set -f {dir_label} /lib64/android-camera security.selinux",
+                ]
+            )
+            for name in ("libdodge_binder_env.so", "libthermalclient.so", "libcvface_api.so"):
+                stub_path = cam_stubs_dir / name
+                if stub_path.is_file():
+                    payload = stub_path.read_bytes()
+                    img_path = f"/lib64/android-camera/{name}"
+                    add_file(img_path, payload, 0o644, 0, 0, lib_label)
+                    verified_reads[img_path] = payload
 
         # Optional GKI-signed rfkill.ko required by vendor_dlkm cfg80211.ko / qca_cld3_peach_v2.ko
         if rfkill_ko is not None:
@@ -533,6 +610,12 @@ def main() -> int:
     p.add_argument("--btd", type=Path, default=None, help="Optional compiled dodge-btd bionic ARM64 binary")
     p.add_argument("--bt-vendor-so", type=Path, default=None, help="Optional libbt_vendor.z.so (WCN7851)")
     p.add_argument("--sensor-so", type=Path, default=None, help="Optional libhdi_sensor.z.so (Qualcomm SSC/SEE)")
+    p.add_argument("--gnss-so", type=Path, default=None, help="Optional vendorGnssAdapter.so (QMI LOC GNSS)")
+    p.add_argument("--avcenc-so", type=Path, default=None, help="Optional libavcenc_ohos.z.so (Iris35 H.264 encoder)")
+    p.add_argument("--camd", type=Path, default=None, help="Optional compiled dodge-camd bionic ARM64 binary")
+    p.add_argument("--cam-stubs-dir", type=Path, default=None, help="Optional directory containing Android camera stub .so files")
+    p.add_argument("--cam-vdi-so", type=Path, default=None, help="Optional libcamera_host_vdi_impl_1.0.z.so")
+    p.add_argument("--cam-hcb", type=Path, default=None, help="Optional compiled camera_host_config.hcb")
     p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
     p.add_argument("--rfkill-ko", type=Path, default=None, help="Optional GKI-signed rfkill.ko for Wi-Fi")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 1024 MiB ext4 ohdata-dodge.img")
@@ -561,6 +644,12 @@ def main() -> int:
         args.btd,
         args.bt_vendor_so,
         args.sensor_so,
+        args.gnss_so,
+        args.avcenc_so,
+        args.camd,
+        args.cam_stubs_dir,
+        args.cam_vdi_so,
+        args.cam_hcb,
     )
 
     outputs = [sys_out, ven_out]

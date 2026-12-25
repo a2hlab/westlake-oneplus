@@ -37,27 +37,60 @@ up() {
     fi
 
     if ! mounted "$R/data"; then
-        mount -t tmpfs -o size=16m,mode=771 tmpfs "$R/data" || return 1
+        mount -t tmpfs -o size=24m,mode=771 tmpfs "$R/data" || return 1
         mkdir -p \
             "$R/data/vendor/audio/acdbdata/delta" \
             "$R/data/vendor/audio/memlog" \
             "$R/data/vendor/bluetooth/fw" \
+            "$R/data/vendor/camera" \
             "$R/data/vendor/ssrdump" \
+            "$R/data/vendor/tombstones/rfs/modem" \
+            "$R/data/vendor/tombstones/rfs/lpass" \
+            "$R/data/vendor/tombstones/rfs/cdsp" \
+            "$R/data/vendor/olog" \
+            "$R/data/vendor/omcf" \
+            "$R/data/vendor/pddump" \
             "$R/data/local/tmp"
     fi
 
     if ! mounted "$R/mnt"; then
-        mount -t tmpfs -o size=4m,mode=755 tmpfs "$R/mnt" || return 1
+        mount -t tmpfs -o size=32m,mode=755 tmpfs "$R/mnt" || return 1
         mkdir -p "$R/mnt/vendor/persist/sensors"
     fi
     if [ ! -d "$R/mnt/vendor/persist/sensors/registry" ] && [ -b /dev/block/by-name/persist ]; then
         P=/dev/.dodge-persist-ro
         mkdir -p "$P"
         if mount -t ext4 -o ro,noload /dev/block/by-name/persist "$P" 2> /dev/null; then
-            [ -d "$P/sensors" ] && cp -a "$P/sensors/." "$R/mnt/vendor/persist/sensors/" 2> /dev/null || true
+            for d in sensors rfs hlos_rfs camera fingerprint; do
+                if [ -d "$P/$d" ]; then
+                    mkdir -p "$R/mnt/vendor/persist/$d"
+                    cp -a "$P/$d/." "$R/mnt/vendor/persist/$d/" 2> /dev/null || true
+                fi
+            done
             umount "$P" 2> /dev/null || true
         fi
         rmdir "$P" 2> /dev/null || true
+    fi
+
+    # RAM-backed modem EFS/NV loop devices for Qualcomm rmt_storage (read-only
+    # snapshot from UFS into 64 MiB tmpfs -> zero writes to factory UFS partitions).
+    if ! mounted /dev/rmt_ram && [ -b /dev/block/by-name/modemst1 ]; then
+        mkdir -p /dev/rmt_ram /dev/block/bootdevice/by-name
+        if mount -t tmpfs -o size=64m,mode=755 tmpfs /dev/rmt_ram 2> /dev/null; then
+            i=0
+            for p in modemst1 modemst2 fsg fsc oplusdycnvbk oplusstanvbk_b; do
+                if [ -b "/dev/block/by-name/$p" ] && [ -b "/dev/block/loop$i" ]; then
+                    dd if="/dev/block/by-name/$p" of="/dev/rmt_ram/$p.img" bs=1048576 2> /dev/null || true
+                    losetup "/dev/block/loop$i" "/dev/rmt_ram/$p.img" 2> /dev/null || true
+                    ln -sf "/dev/block/loop$i" "/dev/block/bootdevice/by-name/$p"
+                fi
+                i=$((i + 1))
+            done
+            if [ -e /dev/block/bootdevice/by-name/oplusstanvbk_b ]; then
+                ln -sf /dev/block/bootdevice/by-name/oplusstanvbk_b /dev/block/bootdevice/by-name/oplusstanvbk
+                ln -sf /dev/block/bootdevice/by-name/oplusstanvbk_b /dev/block/bootdevice/by-name/oplusstanvbk_a
+            fi
+        fi
     fi
 
     for bin in dodge-audiod dodge-btd; do

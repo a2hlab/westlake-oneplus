@@ -64,6 +64,7 @@ enum {
 #define OFF_GAIN            112
 #define OFF_GAIN_MIN        116
 #define OFF_GAIN_MAX        120
+#define OFF_PINS            292
 #define OFF_MMAP_FRAMES     17856
 #define OFF_FORMAT          17888
 #define OFF_SAMPLE_RATE     17892
@@ -147,10 +148,23 @@ static int rpc_simple(int fd, uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a
     return rsp.status;
 }
 
+#define OH_PIN_IN_MIC                   0x8000001u
+#define OH_PIN_IN_HS_MIC                0x8000002u
+#define OH_PIN_IN_USB_EXT               0x8000008u
+#define OH_PIN_IN_BLUETOOTH_SCO_HEADSET 0x8000010u
+
+static uint32_t pins_to_cap_route(uint32_t pins) {
+    if (pins == OH_PIN_IN_USB_EXT) return DODGE_CAP_USB_MIC;
+    if (pins == OH_PIN_IN_BLUETOOTH_SCO_HEADSET) return DODGE_CAP_BT_SCO_MIC;
+    if (pins == OH_PIN_IN_HS_MIC) return DODGE_CAP_HEADSET_MIC;
+    return DODGE_CAP_MIC;
+}
+
 struct cap_ctx {
     pthread_mutex_t mu;
     int      fd;
     int      opened;
+    uint32_t route;
     uint32_t rate;
     uint32_t channels;
     uint32_t bits;
@@ -165,6 +179,7 @@ static struct cap_ctx g_c = {
     .mu = PTHREAD_MUTEX_INITIALIZER,
     .fd = -1,
     .opened = 0,
+    .route = DODGE_CAP_MIC,
     .rate = DODGE_AUDIO_RATE,
     .channels = DODGE_AUDIO_CHANNELS,
     .bits = DODGE_AUDIO_BITS,
@@ -174,6 +189,17 @@ static struct cap_ctx g_c = {
     .pause = 0,
     .frames_read = 0,
 };
+
+static void sync_cap_route_locked(const void *handle_data) {
+    uint32_t pins = rd_u32(handle_data, OFF_PINS);
+    if (pins == 0) return;
+    uint32_t want = pins_to_cap_route(pins);
+    if (want == g_c.route) return;
+    g_c.route = want;
+    if (g_c.fd >= 0) {
+        (void)rpc_simple(g_c.fd, DODGE_AUD_CAP_ROUTE, g_c.route, 0, 0, 0);
+    }
+}
 
 static int ensure_connected_locked(void) {
     if (g_c.fd >= 0) return 0;
@@ -192,6 +218,7 @@ static void drop_conn_locked(void) {
 static int ensure_open_locked(void) {
     if (g_c.opened && g_c.fd >= 0) return 0;
     if (ensure_connected_locked() != 0) return -1;
+    (void)rpc_simple(g_c.fd, DODGE_AUD_CAP_ROUTE, g_c.route, 0, 0, 0);
     if (rpc_simple(g_c.fd, DODGE_AUD_CAP_OPEN, g_c.rate, g_c.channels,
                    g_c.bits, DODGE_AUDIO_PERIOD_FR) != 0) {
         drop_conn_locked();
@@ -257,6 +284,7 @@ int32_t AudioInterfaceLibModeCapture(void *handle, void *handle_data, int32_t cm
     case CMD_CAPTURE_OPEN:
         g_c.frames_read = 0;
         g_c.pause = 0;
+        sync_cap_route_locked(handle_data);
         if (ensure_connected_locked() != 0) ret = HDF_FAILURE;
         break;
 
@@ -266,6 +294,7 @@ int32_t AudioInterfaceLibModeCapture(void *handle, void *handle_data, int32_t cm
         g_c.rate = rate ? rate : DODGE_AUDIO_RATE;
         g_c.channels = (ch >= 1 && ch <= 2) ? ch : DODGE_AUDIO_CHANNELS;
         g_c.bits = 16;
+        sync_cap_route_locked(handle_data);
         g_c.opened = 0;
         if (ensure_open_locked() != 0) ret = HDF_FAILURE;
         break;
@@ -371,6 +400,7 @@ int32_t AudioInterfaceLibModeCapture(void *handle, void *handle_data, int32_t cm
         break;
 
     case CMD_CTL_SCENE_SELECT:
+        sync_cap_route_locked(handle_data);
         ret = HDF_SUCCESS;
         break;
 

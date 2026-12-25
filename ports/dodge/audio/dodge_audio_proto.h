@@ -27,10 +27,27 @@ enum dodge_audio_cmd {
     DODGE_AUD_PLAY_WRITE = 2,
     DODGE_AUD_PLAY_STOP  = 3,
     DODGE_AUD_PLAY_CLOSE = 4,
+    DODGE_AUD_PLAY_ROUTE = 5,
     DODGE_AUD_CAP_OPEN   = 11,
     DODGE_AUD_CAP_READ   = 12,
     DODGE_AUD_CAP_STOP   = 13,
     DODGE_AUD_CAP_CLOSE  = 14,
+    DODGE_AUD_CAP_ROUTE  = 15,
+};
+
+enum dodge_play_route {
+    DODGE_PLAY_SPEAKER  = 0, /* Dual aw882xx stereo smart PAs (MI2S-LPAIF-RX-SECONDARY) */
+    DODGE_PLAY_EARPIECE = 1, /* Top aw882xx Receiver profile (MI2S-LPAIF-RX-SECONDARY) */
+    DODGE_PLAY_HEADSET  = 2, /* Analog USB-C headset via WCD939x (CODEC_DMA-LPAIF_RXTX-RX-0) */
+    DODGE_PLAY_USB      = 3, /* Digital USB-C UAC headset (direct ALSA card >= 1) */
+    DODGE_PLAY_BT_SCO   = 4, /* Bluetooth HFP/SCO proxy (BTFM_PROXY-RX-0) */
+};
+
+enum dodge_cap_route {
+    DODGE_CAP_MIC         = 0, /* Built-in WCD939x analog mics (CODEC_DMA-LPAIF_RXTX-TX-3) */
+    DODGE_CAP_HEADSET_MIC = 1, /* Analog USB-C headset mic (amic2, CODEC_DMA-LPAIF_RXTX-TX-3) */
+    DODGE_CAP_USB_MIC     = 2, /* Digital USB-C UAC mic (direct ALSA card >= 1) */
+    DODGE_CAP_BT_SCO_MIC  = 3, /* Bluetooth HFP/SCO mic proxy (BTFM_PROXY-TX-0) */
 };
 
 struct dodge_audio_req {

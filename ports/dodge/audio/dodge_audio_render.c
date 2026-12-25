@@ -157,10 +157,33 @@ static int rpc_simple(int fd, uint32_t cmd, uint32_t a1, uint32_t a2, uint32_t a
     return rsp.status;
 }
 
+/* OHOS AudioPin bitmask values (verified from AudioPolicyParser) */
+#define OH_PIN_OUT_SPEAKER        0x0001u
+#define OH_PIN_OUT_HEADSET        0x0002u
+#define OH_PIN_OUT_USB            0x0010u
+#define OH_PIN_OUT_USB_EXT        0x0020u
+#define OH_PIN_OUT_EARPIECE       0x0040u
+#define OH_PIN_OUT_HEADPHONE      0x0100u
+#define OH_PIN_OUT_USB_HEADSET    0x0200u
+#define OH_PIN_OUT_BLUETOOTH_SCO  0x0800u
+
+static uint32_t pins_to_play_route(uint32_t pins) {
+    if (pins & (OH_PIN_OUT_USB | OH_PIN_OUT_USB_EXT | OH_PIN_OUT_USB_HEADSET))
+        return DODGE_PLAY_USB;
+    if (pins & OH_PIN_OUT_BLUETOOTH_SCO)
+        return DODGE_PLAY_BT_SCO;
+    if (pins & (OH_PIN_OUT_HEADSET | OH_PIN_OUT_HEADPHONE))
+        return DODGE_PLAY_HEADSET;
+    if (pins & OH_PIN_OUT_EARPIECE)
+        return DODGE_PLAY_EARPIECE;
+    return DODGE_PLAY_SPEAKER;
+}
+
 struct render_ctx {
     pthread_mutex_t mu;
     int      fd;
     int      opened;
+    uint32_t route;
     uint32_t rate;
     uint32_t channels;
     uint32_t bits;
@@ -177,6 +200,7 @@ static struct render_ctx g_r = {
     .mu = PTHREAD_MUTEX_INITIALIZER,
     .fd = -1,
     .opened = 0,
+    .route = DODGE_PLAY_SPEAKER,
     .rate = DODGE_AUDIO_RATE,
     .channels = DODGE_AUDIO_CHANNELS,
     .bits = DODGE_AUDIO_BITS,
@@ -188,6 +212,17 @@ static struct render_ctx g_r = {
     .channel_mode = 0,
     .frames_written = 0,
 };
+
+static void sync_route_locked(const void *handle_data) {
+    uint32_t pins = rd_u32(handle_data, OFF_PINS);
+    if (pins == 0) return;
+    uint32_t want = pins_to_play_route(pins);
+    if (want == g_r.route) return;
+    g_r.route = want;
+    if (g_r.fd >= 0) {
+        (void)rpc_simple(g_r.fd, DODGE_AUD_PLAY_ROUTE, g_r.route, 0, 0, 0);
+    }
+}
 
 static int ensure_connected_locked(void) {
     if (g_r.fd >= 0) return 0;
@@ -206,6 +241,7 @@ static void drop_conn_locked(void) {
 static int ensure_open_locked(void) {
     if (g_r.opened && g_r.fd >= 0) return 0;
     if (ensure_connected_locked() != 0) return -1;
+    (void)rpc_simple(g_r.fd, DODGE_AUD_PLAY_ROUTE, g_r.route, 0, 0, 0);
     if (rpc_simple(g_r.fd, DODGE_AUD_PLAY_OPEN, g_r.rate, g_r.channels,
                    g_r.bits, DODGE_AUDIO_PERIOD_FR) != 0) {
         drop_conn_locked();
@@ -285,6 +321,7 @@ int32_t AudioInterfaceLibModeRender(void *handle, void *handle_data, int32_t cmd
     case CMD_RENDER_OPEN:
         g_r.frames_written = 0;
         g_r.pause = 0;
+        sync_route_locked(handle_data);
         if (ensure_connected_locked() != 0) ret = HDF_FAILURE;
         break;
 
@@ -295,6 +332,7 @@ int32_t AudioInterfaceLibModeRender(void *handle, void *handle_data, int32_t cmd
         g_r.bits = format_to_bits(fmt);
         g_r.rate = rate ? rate : DODGE_AUDIO_RATE;
         g_r.channels = (ch >= 1 && ch <= 2) ? ch : DODGE_AUDIO_CHANNELS;
+        sync_route_locked(handle_data);
         g_r.opened = 0;
         if (ensure_open_locked() != 0) ret = HDF_FAILURE;
         break;
@@ -430,11 +468,15 @@ int32_t AudioInterfaceLibModeRender(void *handle, void *handle_data, int32_t cmd
         break;
 
     case CMD_CTL_SCENE_SELECT:
+    case CMD_CTL_UPDATE_ROUTER:
+        sync_route_locked(handle_data);
+        ret = HDF_SUCCESS;
+        break;
+
     case CMD_CTL_SET_VOICE_VOLUME:
     case CMD_CTL_WRITE_DEV_TURNINGS:
     case CMD_CTL_READ_DEV_VOICE:
     case CMD_CTL_DEV_VOICE_CLOSE:
-    case CMD_CTL_UPDATE_ROUTER:
         ret = HDF_SUCCESS;
         break;
 

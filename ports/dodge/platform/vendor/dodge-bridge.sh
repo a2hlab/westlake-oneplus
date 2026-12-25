@@ -19,7 +19,14 @@ log() {
 
 lock_suspend() {
     # Hold a kernel wake lock and keep /sys/power/state read-only for non-root
-    # so power_host cannot suspend SM8750 and drop USB/HDC before resume is brought up.
+    # by default so power_host cannot enter off-cable deep sleep while screen-off
+    # display blanking continues to work normally. Touch /data/dodge-allow-suspend
+    # to opt into kernel mem suspend without reflashing.
+    if [ -e /data/dodge-allow-suspend ]; then
+        [ -w /sys/power/wake_unlock ] && echo dodge_no_suspend > /sys/power/wake_unlock 2> /dev/null || true
+        [ -e /sys/power/state ] && chmod 0644 /sys/power/state 2> /dev/null || true
+        return 0
+    fi
     [ -w /sys/power/wake_lock ] && echo dodge_no_suspend > /sys/power/wake_lock 2> /dev/null || true
     if [ -e /sys/power/state ]; then
         chown root root /sys/power/state 2> /dev/null || true
@@ -118,6 +125,10 @@ bring_up_audio() {
 
     if [ -x /vendor/android/system/data/local/tmp/dodge-btd ]; then
         start_svc dodge_btd dodge-btd || log "dodge_btd failed to start"
+    fi
+
+    if [ ! -e /data/dodge-skip-modem ] && [ -e /dev/block/bootdevice/by-name/modemst1 ]; then
+        bring_up_modem &
     fi
 
     n=0
@@ -234,6 +245,68 @@ bring_up_wifi() {
     return 1
 }
 
+bring_up_modem() {
+    # Boot SM8750 MSS modem (remoteproc1) backed by RAM-only rmt_storage loop
+    # devices and read-only persist/rfs snapshot (zero UFS writes).
+    service_control start dodge_rmt_storage > /dev/null 2>&1 || true
+    service_control start dodge_tftp_server > /dev/null 2>&1 || true
+    sleep 1
+    if [ -w /sys/class/remoteproc/remoteproc1/state ]; then
+        state=$(cat /sys/class/remoteproc/remoteproc1/state 2> /dev/null)
+        if [ "$state" != "running" ]; then
+            echo start > /sys/class/remoteproc/remoteproc1/state 2> /dev/null || true
+        fi
+    fi
+    n=0
+    while [ ! -c /dev/at_mdm0 ] && [ "$n" -lt 100 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+    if [ -c /dev/at_mdm0 ]; then
+        chown root:riladapter_host /dev/at_mdm0 2> /dev/null || true
+        chmod 0660 /dev/at_mdm0 2> /dev/null || true
+    fi
+    log "SM8750 modem ready: mss=$(cat /sys/class/remoteproc/remoteproc1/state 2> /dev/null || echo none) rmt=$(pidof rmt_storage 2> /dev/null || echo none) tftp=$(pidof tftp_server 2> /dev/null || echo none)"
+}
+
+bring_up_peripherals() {
+    # Load SM8750 NFC (nxp-nci), Iris35 H.264 VPU (msm_video), and CamX camera
+    # modules, bind-mount CameraProfiles.json at /sys_prod, and start dodge_camd.
+    M=/vendor/android/vendor_dlkm/lib/modules
+    n=0
+    while [ ! -f "$M/msm_video.ko" ] && [ "$n" -lt 100 ]; do
+        n=$((n + 1))
+        sleep 0.1
+    done
+
+    for mod in nxp-nci.ko msm_video.ko camera.ko camera_extension.ko msm-eva.ko; do
+        [ -f "$M/$mod" ] && insmod "$M/$mod" 2> /dev/null || true
+    done
+
+    if [ -c /dev/video33 ]; then
+        chown camera_host:vcodec /dev/video33 2> /dev/null || true
+        chmod 0666 /dev/video33 2> /dev/null || true
+    fi
+    if [ -c /dev/fingerprint_dev ]; then
+        chown fingerprint_auth_host:fingerprint_auth_host /dev/fingerprint_dev 2> /dev/null || true
+        chmod 0660 /dev/fingerprint_dev 2> /dev/null || true
+    fi
+
+    if [ -d /vendor/sys_prod ] && [ -d /sys_prod ] && ! grep -q ' /sys_prod ' /proc/mounts; then
+        mount -o bind /vendor/sys_prod /sys_prod 2> /dev/null || true
+    fi
+
+    if [ ! -e /data/dodge-skip-camera ] && [ -x /vendor/bin/dodge-camd.sh ]; then
+        n=0
+        while ! grep -q ' /vendor/android/system/data ' /proc/mounts && [ "$n" -lt 100 ]; do
+            n=$((n + 1))
+            sleep 0.1
+        done
+        service_control start dodge_camd > /dev/null 2>&1 || true
+    fi
+    log "peripherals ready: nfc=$([ -c /dev/nq-nci ] && echo yes || echo no) venc=$([ -c /dev/video33 ] && echo yes || echo no) fp=$([ -c /dev/fingerprint_dev ] && echo yes || echo no) cvp=$([ -c /dev/cvp ] && echo yes || echo no)"
+}
+
 post_boot_setup() {
     # Wait for power_manager SA so performance mode, OLED brightness, and screen
     # timeout stick (runs synchronously so init does not reap it on script exit).
@@ -313,8 +386,14 @@ if [ ! -e "$SKIP" ] && [ ! -e /data/dodge-skip-wlan ]; then
 else
     no_wifi &
 fi
+PERIPH_PID=""
+if [ ! -e "$SKIP" ]; then
+    bring_up_peripherals &
+    PERIPH_PID=$!
+fi
 
 settled
+[ -n "$PERIPH_PID" ] && wait "$PERIPH_PID" || true
 [ -n "$AUDIO_PID" ] && wait "$AUDIO_PID" || true
 if [ ! -S /dev/dodge_audio.sock ]; then
     no_sound &
