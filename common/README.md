@@ -69,6 +69,11 @@ vendor image. So it depends on the manifests and patches without running anythin
 `tools/` were written for it. Its shell scripts do not read `lib/phone.sh`: they take `HDC` and `SERIAL` from the
 environment.
 
+The OnePlus 13 ([`ports/dodge`](../ports/dodge)) follows the same pattern on Qualcomm SM8750 and its own GKI
+6.6.118 kernel: it reuses this build's `fajita` system and vendor images, adapted by
+`ports/dodge/platform/adapt_images.py` alongside `ports/larry`'s display HAL patches and SM8750-specific display,
+Turnip GPU, Wi-Fi, RTC, AudioReach, and `nwebspawn` bring-up files.
+
 ## What "shared" means here
 
 There is one OpenHarmony build: the community port's product `fajita`, with these patches. Its source pins and

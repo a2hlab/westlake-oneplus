@@ -1,0 +1,209 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
+@@ -148,6 +148,7 @@ void DrmDevice::FindAllCrtc(const drmModeResPtr &res)
+ {
+     DISPLAY_CHK_RETURN_NOT_VALUE((res == nullptr), DISPLAY_LOGE("the res is null"));
+     mCrtcs.clear();
++    bool hasSprCrtc = false;
+     for (int i = 0; i < res->count_crtcs; i++) {
+         drmModeCrtcPtr crtc = drmModeGetCrtc(GetDrmFd(), res->crtcs[i]);
+         if (!crtc) {
+@@ -162,6 +163,11 @@ void DrmDevice::FindAllCrtc(const drmModeResPtr &res)
+             DISPLAY_LOGE("crtc %{public}d init failed", i);
+             continue;
+         }
++        if (drmCrtc->GetSprPropId() != 0) {
++            hasSprCrtc = true;
++        } else if (hasSprCrtc) {
++            continue;
++        }
+         mCrtcs.emplace(crtc_id, std::move(drmCrtc));
+     }
+ }
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_crtc.h
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_crtc.h
+@@ -28,6 +28,7 @@ namespace DISPLAY {
+ const std::string PROP_ACTIVE = "ACTIVE";
+ const std::string PROP_MODEID = "MODE_ID";
+ const std::string PROP_OUTFENCE = "OUT_FENCE_PTR";
++const std::string PROP_SDE_SPR_INIT_V2 = "SDE_SPR_INIT_CFG_V2";
+ 
+ class DrmDevice;
+ 
+@@ -54,6 +55,28 @@ public:
+     {
+         return mActivePropId;
+     }
++    uint32_t GetSprPropId() const
++    {
++        return mSprPropId;
++    }
++    uint32_t GetSprBlobId() const
++    {
++        return mSprBlobId;
++    }
++    bool NeedSprCommit() const
++    {
++        return mSprBlobId != 0 && mSprCommitCount > 0;
++    }
++    void SprCommitted()
++    {
++        if (mSprCommitCount > 0) {
++            mSprCommitCount--;
++        }
++    }
++    void MarkSprDirty()
++    {
++        mSprCommitCount = 2;
++    }
+     uint32_t GetPipe() const
+     {
+         return mPipe;
+@@ -78,6 +101,9 @@ private:
+     uint32_t mModePropId = 0;
+     uint32_t mOutFencePropId = 0;
+     uint32_t mActivePropId = 0;
++    uint32_t mSprPropId = 0;
++    uint32_t mSprBlobId = 0;
++    int32_t mSprCommitCount = 0;
+     uint32_t mDisplayId = 0xffffffff;
+     uint32_t mPipe = 0;
+     int32_t mActiveModeId = -1;
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_crtc.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_crtc.cpp
+@@ -14,12 +14,45 @@
+  */
+ 
+ #include "drm_crtc.h"
++#include <cstring>
+ #include "display_log.h"
+ #include "drm_device.h"
+ 
+ namespace OHOS {
+ namespace HDI {
+ namespace DISPLAY {
++namespace {
++// Qualcomm SM8750 SDE_SPR_INIT_CFG_V2 (304 bytes) for AP-SPR pentile panels
++// such as OnePlus 13 BOE X2 (AA569_P_3_A0019, src-chroma-format=1 / 4:2:2).
++struct DrmMsmSprInitCfgV2 {
++    uint64_t flags;
++    uint16_t cfg0, cfg1, cfg2, cfg3, cfg4, cfg5, cfg6, cfg7, cfg8, cfg9;
++    uint32_t cfg10;
++    uint16_t cfg11[4];
++    uint16_t cfg12[4];
++    uint16_t cfg13[4];
++    uint16_t cfg14[4];
++    uint16_t cfg15;
++    uint16_t cfg16[32];
++    uint16_t pad0;
++    int32_t filterCoeffs[16];
++    int32_t colorPhaseOffsets[24];
++    uint16_t pbaEn;
++    uint8_t pbaCfg[3];
++    uint8_t pbaShift[4];
++    uint8_t pad1[3];
++};
++static_assert(sizeof(DrmMsmSprInitCfgV2) == 304, "DrmMsmSprInitCfgV2 size must be 304 bytes");
++
++static constexpr uint16_t kSprOprLut[32] = {
++    0, 132, 264, 396, 529, 661, 793, 925, 1057, 1189, 1321, 1453, 1586, 1718, 1850, 1982,
++    2114, 2246, 2378, 2510, 2643, 2775, 2907, 3039, 3171, 3303, 3435, 3567, 3700, 3832, 3964, 4095
++};
++static constexpr int32_t kSprFilterCoeffs[16] = {
++    0, 256, 256, 0, 0, 256, 256, 0, 0, 256, 256, 0, 0, 256, 256, 0
++};
++} // namespace
++
+ DrmCrtc::DrmCrtc(drmModeCrtcPtr c, uint32_t pipe) : mId(c->crtc_id), mPipe(pipe) {}
+ 
+ int32_t DrmCrtc::Init(DrmDevice &drmDevice)
+@@ -39,6 +71,53 @@ int32_t DrmCrtc::Init(DrmDevice &drmDevice)
+     DISPLAY_CHK_RETURN((ret != DISPLAY_SUCCESS), DISPLAY_FAILURE, DISPLAY_LOGE("cat not get out fence prop id"));
+     mActivePropId = prop.propId;
+ 
++    if (drmDevice.GetCrtcProperty(*this, PROP_SDE_SPR_INIT_V2, prop) == DISPLAY_SUCCESS && prop.propId != 0) {
++        mSprPropId = prop.propId;
++        DrmMsmSprInitCfgV2 cfg = {};
++        cfg.flags = 0;
++        cfg.cfg0 = 1; // spr_en
++        cfg.cfg1 = 1; // igc_en
++        cfg.cfg2 = 1; // gc_en
++        cfg.cfg3 = 1; // opr_en
++        cfg.cfg4 = 0; // rgbw_en
++        cfg.cfg5 = 8; // phase_inc
++        cfg.cfg6 = 2; // phase_repeat
++        cfg.cfg7 = 4; // 2DAvg
++        cfg.cfg8 = 0; // YYGM
++        cfg.cfg11[0] = 1;
++        cfg.cfg11[1] = 0;
++        cfg.cfg11[2] = 1;
++        cfg.cfg11[3] = 0;
++        cfg.cfg13[0] = 341;
++        cfg.cfg13[1] = 341;
++        cfg.cfg13[2] = 341;
++        cfg.cfg14[0] = 16;
++        cfg.cfg14[1] = 16;
++        cfg.cfg14[2] = 16;
++        cfg.cfg14[3] = 16;
++        cfg.cfg15 = 16;
++        std::memcpy(cfg.cfg16, kSprOprLut, sizeof(kSprOprLut));
++        std::memcpy(cfg.filterCoeffs, kSprFilterCoeffs, sizeof(kSprFilterCoeffs));
++        cfg.colorPhaseOffsets[0] = -2;
++        cfg.colorPhaseOffsets[1] = 2;
++        cfg.colorPhaseOffsets[12] = 2;
++        cfg.colorPhaseOffsets[13] = -2;
++        cfg.pbaEn = 1;
++        cfg.pbaCfg[0] = 3;
++        cfg.pbaCfg[1] = 3;
++        cfg.pbaCfg[2] = 3;
++        cfg.pbaShift[0] = 4;
++        cfg.pbaShift[1] = 2;
++        cfg.pbaShift[2] = 4;
++        cfg.pbaShift[3] = 2;
++        if (drmModeCreatePropertyBlob(drmDevice.GetDrmFd(), &cfg, sizeof(cfg), &mSprBlobId) == 0) {
++            mSprCommitCount = 2;
++            DISPLAY_LOGI("created SDE_SPR_INIT_CFG_V2 blob %{public}u on crtc %{public}u", mSprBlobId, mId);
++        } else {
++            DISPLAY_LOGE("failed to create SDE_SPR_INIT_CFG_V2 blob errno %{public}d", errno);
++        }
++    }
++
+     return DISPLAY_SUCCESS;
+ }
+ 
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
+@@ -152,6 +152,7 @@ int32_t HdiDrmComposition::PowerDown()
+     ret = drmModeAtomicCommit(mDrmDevice->GetDrmFd(), pset, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
+     DISPLAY_CHK_RETURN((ret != 0), DISPLAY_FAILURE,
+         DISPLAY_LOGE("power-down commit failed %{public}d errno %{public}d", ret, errno));
++    mCrtc->MarkSprDirty();
+     DISPLAY_LOGI("crtc %{public}d off, %{public}zu planes detached", mCrtc->GetId(), mPlanes.size());
+     return DISPLAY_SUCCESS;
+ }
+@@ -188,13 +189,25 @@ int32_t HdiDrmComposition::Apply(bool modeSet)
+     ret = UpdateMode(modeBlock, *(atomicReqPtr.Get()));
+     DISPLAY_CHK_RETURN((ret != DISPLAY_SUCCESS), DISPLAY_FAILURE, DISPLAY_LOGE("update mode failed"));
+     uint32_t flags = DRM_MODE_ATOMIC_ALLOW_MODESET;
++    bool addSpr = (mCrtc->GetSprBlobId() != 0) && (modeSet || mCrtc->NeedSprCommit());
++    if (addSpr) {
++        ret = drmModeAtomicAddProperty(atomicReqPtr.Get(), mCrtc->GetId(),
++            mCrtc->GetSprPropId(), mCrtc->GetSprBlobId());
++        if (ret < 0) {
++            DISPLAY_LOGE("can not add SDE_SPR_INIT_CFG_V2 prop errno %{public}d", errno);
++            addSpr = false;
++        }
++    }
+ 
+     ret = drmModeAtomicCommit(drmFd, atomicReqPtr.Get(), flags, nullptr);
+     DISPLAY_CHK_RETURN((ret != 0), DISPLAY_FAILURE,
+         DISPLAY_LOGE("drmModeAtomicCommit failed %{public}d errno %{public}d", ret, errno));
+     if (modeBlock) {
+         mCrtc->ModeCommitted();
+     }
++    if (addSpr) {
++        mCrtc->SprCommitted();
++    }
+     for (auto layer : mCompLayers) {
+         static_cast<HdiDrmLayer *>(layer)->FramebufferCommitted();
+     }

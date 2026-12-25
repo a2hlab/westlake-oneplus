@@ -1,0 +1,8 @@
+// Read by OpenHarmony's camera host service (libcamera_host_service_1.0.z.so)
+// on startup. Compiled with hc-gen to /vendor/etc/hdfconfig/camera_host_config.hcb.
+root {
+    module = "dodge_camera";
+    vdiLibList = [
+        "libcamera_host_vdi_impl_1.0.z.so"
+    ];
+}

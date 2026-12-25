@@ -1,0 +1,140 @@
+{
+  "android": {
+    "ro.product.manufacturer": "OnePlus",
+    "ro.product.model": "CPH2653",
+    "ro.soc.model": "SM8750",
+    "ro.product.device": "OP5D55L1",
+    "ro.product.name": "CPH2653EEA",
+    "ro.board.platform": "sun",
+    "ro.product.cpu.abi": "arm64-v8a",
+    "ro.build.display.id": "CPH2653_16.0.10.600(EX01)",
+    "ro.build.version.incremental": "V.R4T3.3a5f42a-1481288-1481284",
+    "ro.build.version.release": "16",
+    "ro.build.version.security_patch": "2026-09-01",
+    "ro.product.first_api_level": "35",
+    "ro.boot.slot_suffix": "_b",
+    "ro.boot.flash.locked": "1",
+    "ro.boot.verifiedbootstate": "green",
+    "ro.virtual_ab.enabled": "true",
+    "ro.boot.dynamic_partitions": "true",
+    "ro.boot.boot_devices": "soc/1d84000.ufshc",
+    "ro.build.ab_update": "true",
+    "kernel": "6.6.118-android15-8-gc4127a25dcf3-ab15863337-4k",
+    "machine": "aarch64",
+    "page_bytes": 4096,
+    "display": "Physical size: 1080x2376",
+    "density": "Physical density: 640\nOverride density: 480",
+    "visible_partitions": [
+      "boot_a",
+      "boot_b",
+      "dtbo_a",
+      "dtbo_b",
+      "init_boot_a",
+      "init_boot_b",
+      "metadata",
+      "misc",
+      "persist",
+      "recovery_a",
+      "recovery_b",
+      "super",
+      "userdata",
+      "vbmeta_a",
+      "vbmeta_b",
+      "vbmeta_system_a",
+      "vbmeta_system_b",
+      "vbmeta_vendor_a",
+      "vbmeta_vendor_b",
+      "vendor_boot_a",
+      "vendor_boot_b"
+    ],
+    "visible_gpu_nodes": [
+      "/dev/kgsl-3d0",
+      "/dev/dri/card0",
+      "/dev/dri/renderD128"
+    ]
+  },
+  "fastboot": {
+    "is-userspace": "no",
+    "unlocked": "yes",
+    "current-slot": "b",
+    "product": "sun"
+  },
+  "boot_observations": {
+    "warning_reported": "Orange State",
+    "bootloader_state": "unlocked",
+    "evidence": "The bootloader directly reported unlocked via fastboot getvar unlocked. Android properties on this device contradict that result.",
+    "magisk_app_version": "31.1",
+    "magiskd_user": "root",
+    "adb_shell_uid": 2000,
+    "magisk_su_uid": 0,
+    "boot_header_version": 4,
+    "magisk_image": "init_boot_b",
+    "kernel_a": "6.6.118-android15-8-g2e6b9c3812c5-ab15114928-4k",
+    "kernel_b": "6.6.118-android15-8-gc4127a25dcf3-ab15863337-4k",
+    "vendor_boot_b_tree_count": 13,
+    "dtbo_b_overlay_count": 6,
+    "androidboot.dtb_idx": 2,
+    "androidboot.dtbo_idx": 2,
+    "selected_overlay_projects": [23895, 23893, 23894],
+    "live_model": "Qualcomm Technologies, Inc. Sun MTP,dodge",
+    "qcom,board-id": [262152, 0],
+    "snapshot_update_state": "none"
+  },
+  "display": {
+    "connector": "card0-DSI-1",
+    "drm_mode_pixels": [1440, 3168],
+    "reported_refresh_hz": [60, 90, 120],
+    "panel_device_version": "A0019",
+    "display_module": "msm_drm",
+    "gpu_module": "msm_kgsl"
+  },
+  "touch": {
+    "input_name": "touchpanel",
+    "device": "spi0.0",
+    "driver": "synaptics_tcm_spi",
+    "module": "oplus_bsp_synaptics_tcm2",
+    "compatible": "synaptics,tcm-spi-hbp",
+    "manufacturer": "BOE_HBP",
+    "axis_limits": {
+      "ABS_MT_SLOT": [0, 9],
+      "ABS_MT_POSITION_X": [0, 23040],
+      "ABS_MT_POSITION_Y": [0, 50688],
+      "ABS_MT_TOUCH_MAJOR": [0, 255],
+      "ABS_MT_TOUCH_MINOR": [0, 255],
+      "ABS_MT_TRACKING_ID": [0, 65535],
+      "ABS_MT_PRESSURE": [0, 0],
+      "ABS_MT_WIDTH_MAJOR": [0, 0],
+      "ABS_MT_TOOL_TYPE": [0, 0]
+    }
+  },
+  "kernel_interfaces": {
+    "visible_to_shell": ["binder", "hwbinder", "vndbinder", "ashmem", "dri/card0", "kgsl-3d0"],
+    "not_visible_to_shell": ["access_token_id", "hilog", "hievent", "hdf", "graphics/fb0"]
+  },
+  "supplemental": {
+    "project_id": "23893",
+    "android_ota": "CPH2653_11.F.94_2940_202609141259",
+    "android_vendor_release": "15",
+    "gpu": "Adreno830v2",
+    "virtual_ab_compression": true,
+    "visible_active_logical_names": [
+      "odm_b",
+      "product_b",
+      "system_b",
+      "system_dlkm_b",
+      "system_ext_b",
+      "vendor_b",
+      "vendor_dlkm_b"
+    ],
+    "visible_driver_files": [
+      "msm_drm.ko",
+      "msm_kgsl.ko",
+      "goodix_ts.ko",
+      "panel_event_notifier.ko"
+    ],
+    "oem_unlock_allowed": null,
+    "kernel_config_file": "CPH2653-16.0.10.600-config.gz",
+    "kernel_config_gzip_sha256": "e8b254e98e11f4ffcaef3e29b07fe32870af0988e573c4cccf88b01bf38fa2b0",
+    "kernel_config_text_sha256": "b4bdfa788a4f501ff39d3ed8a6729d728aa4cea8e9fb651ab816383eb8e805e1"
+  }
+}
