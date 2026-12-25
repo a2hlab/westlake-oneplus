@@ -1,0 +1,74 @@
+{
+  "model": "OnePlus 15",
+  "product": "CPH2747",
+  "device": "OP611FL1",
+  "codename": "infiniti",
+  "project": "24831",
+  "supported_versions": "24863",
+  "soc": "SM8850",
+  "platform": "canoe",
+  "android_release": "16",
+  "sdk": 36,
+  "build_display_id": "CPH2747_16.0.10.601(EX01)",
+  "build_ota": "CPH2747_11_A.48",
+  "page_size": 4096,
+  "active_slot": "_a",
+  "slot_a_bootable": true,
+  "slot_b_bootable": false,
+  "kernel_release": "6.12.58-android16-6-g925a103d123c-ab15898589-4k",
+  "kernel_gki_build_id": "15898589",
+  "kernel_sha256": "6dda1af582313a9859c327cc037b9602862976099de8e10e7a42dcae8518c751",
+  "kernel_size": 41306624,
+  "super_bytes": 18907922432,
+  "super_allocated_a_bytes": 11685576704,
+  "display": {
+    "connector": "card0-DSI-1",
+    "panel": "qcom,mdss_dsi_panel_AD296_P_3_A0020_dsc_cmd",
+    "spr_pack_type": "pentile",
+    "modes": ["1272x2772x60cmd", "1272x2772x90cmd", "1272x2772x120cmd", "1272x2772x144cmd", "1272x2772x165cmd"],
+    "backlight": "panel0-backlight"
+  },
+  "gpu": {
+    "model": "Adreno840v2",
+    "kgsl_chip_id": "0x44050a31",
+    "gmem_bytes": 18874368,
+    "slices": 3,
+    "ccu": 6
+  },
+  "touch": {
+    "controller": "synaptics-s3910",
+    "input_name": "touchpanel",
+    "max_x": 20351,
+    "max_y": 44351,
+    "zero_range_axes": true
+  },
+  "usb": {
+    "ssusb_device": "a600000.ssusb",
+    "udc": "a600000.dwc3"
+  },
+  "wifi": {
+    "driver": "qca_cld3_peach_v2",
+    "bus_driver": "cnss2"
+  },
+  "audio": {
+    "card": "canoe-mtp-snd-card",
+    "smart_pa": "tfa98xx",
+    "codec": "wcd939x-i2c",
+    "agm": true
+  },
+  "remoteproc": {
+    "spss": "remoteproc0",
+    "soccp": "remoteproc1",
+    "adsp": "remoteproc2",
+    "mss": "remoteproc3",
+    "cdsp": "remoteproc4"
+  },
+  "camera": {
+    "oemlayer": "/odm/lib64/hw/camera.oemlayer.v2.so",
+    "qcom_hal": "/vendor/lib64/hw/camera.qcom.sm8850.so"
+  },
+  "video": {
+    "decoder": "/dev/video32",
+    "encoder": "/dev/video33"
+  }
+}

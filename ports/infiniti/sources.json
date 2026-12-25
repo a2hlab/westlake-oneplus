@@ -1,0 +1,19 @@
+{
+  "gki": {
+    "build_id": "15898589",
+    "branch": "common-android16-6.12-2025-12",
+    "kernel_release": "6.12.58-android16-6-g925a103d123c-ab15898589-4k",
+    "common_commit": "925a103d123c30a84577f29e1573376aacbde94b",
+    "image_url": "https://ci.android.com/builds/submitted/15898589/kernel_aarch64/latest/raw/Image",
+    "manifest_url": "https://ci.android.com/builds/submitted/15898589/kernel_aarch64/latest/raw/manifest_15898589.xml",
+    "image_sha256": "6dda1af582313a9859c327cc037b9602862976099de8e10e7a42dcae8518c751",
+    "image_bytes": 41306624,
+    "exact_byte_match": true
+  },
+  "mesa_turnip": {
+    "repo": "https://gitlab.freedesktop.org/mesa/mesa.git",
+    "target_gpu": "Adreno (TM) 840",
+    "upstream_drm_chip_id": "0xffff44050A31",
+    "measured_kgsl_chip_id": "0x44050A31"
+  }
+}

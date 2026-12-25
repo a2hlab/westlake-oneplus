@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- OnePlus 13 (dodge / SM8750) OpenHarmony 7.0 audio policy configuration.
+     Enables Speaker, Earpiece (top aw882xx Receiver profile), Wired Analog
+     USB-C Headset (WCD939x), Digital USB-C Headset (Linux snd-usb-audio),
+     Bluetooth A2DP (a2dp_host), and Bluetooth SCO (HFP). -->
+<audioPolicyConfiguration xmlns:xi="http://www.w3.org/2001/XInclude" version="2.0">
+    <adapters>
+        <adapter name="primary" supportSelectScene="1">
+            <pipes>
+                <pipe name="primary_output" role="output">
+                    <paProp lib="libmodule-hdi-sink.z.so" role="sink" fixed_latency="1" render_in_idle_state="1" moduleName="Speaker"/>
+                    <streamProps>
+                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" bufferSize="3840" supportDevices="Speaker_Out, Earpiece_Out, Wired_Headset_Out, Wired_Headphones_Out, Usb_Headset_Out, Bt_Sco_Out"/>
+                    </streamProps>
+                    <attributes>
+                        <attribute name="preload" value="true"/>
+                        <attribute name="flag" value="AUDIO_OUTPUT_FLAG_NORMAL"/>
+                    </attributes>
+                </pipe>
+                <pipe name="primary_input" role="input">
+                    <paProp lib="libmodule-hdi-source.z.so" role="source" moduleName="Built_in_mic"/>
+                    <streamProps>
+                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" bufferSize="7680" supportDevices="Builtin_Mic_In, Wired_Headset_In, Usb_Headset_In, Bt_Sco_In"/>
+                    </streamProps>
+                    <attributes>
+                        <attribute name="flag" value="AUDIO_INPUT_FLAG_NORMAL"/>
+                    </attributes>
+                </pipe>
+            </pipes>
+            <devices>
+                <device name="Speaker_Out" type="DEVICE_TYPE_SPEAKER" pin="PIN_OUT_SPEAKER" role="output" supportPipes="primary_output"/>
+                <device name="Earpiece_Out" type="DEVICE_TYPE_EARPIECE" pin="PIN_OUT_EARPIECE" role="output" supportPipes="primary_output"/>
+                <device name="Wired_Headset_Out" type="DEVICE_TYPE_WIRED_HEADSET" pin="PIN_OUT_HEADSET" role="output" supportPipes="primary_output"/>
+                <device name="Wired_Headphones_Out" type="DEVICE_TYPE_WIRED_HEADPHONES" pin="PIN_OUT_HEADPHONE" role="output" supportPipes="primary_output"/>
+                <device name="Usb_Headset_Out" type="DEVICE_TYPE_USB_HEADSET" pin="PIN_OUT_USB_HEADSET" role="output" supportPipes="primary_output"/>
+                <device name="Bt_Sco_Out" type="DEVICE_TYPE_BLUETOOTH_SCO" pin="PIN_OUT_BLUETOOTH_SCO" role="output" supportPipes="primary_output"/>
+                <device name="Builtin_Mic_In" type="DEVICE_TYPE_MIC" pin="PIN_IN_MIC" role="input" supportPipes="primary_input"/>
+                <device name="Wired_Headset_In" type="DEVICE_TYPE_WIRED_HEADSET" pin="PIN_IN_HS_MIC" role="input" supportPipes="primary_input"/>
+                <device name="Usb_Headset_In" type="DEVICE_TYPE_USB_HEADSET" pin="PIN_IN_USB_EXT" role="input" supportPipes="primary_input"/>
+                <device name="Bt_Sco_In" type="DEVICE_TYPE_BLUETOOTH_SCO" pin="PIN_IN_BLUETOOTH_SCO_HEADSET" role="input" supportPipes="primary_input"/>
+            </devices>
+        </adapter>
+        <adapter name="a2dp">
+            <pipes>
+                <pipe name="a2dp_output" role="output">
+                    <paProp lib="libmodule-hdi-sink.z.so" role="sink" moduleName="Bt_Speaker"/>
+                    <streamProps>
+                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" buffer_size="3840" supportDevices="Bt_A2dp_Out"/>
+                        <streamProp format="s16le" sampleRates="44100" channelLayout="CH_LAYOUT_STEREO" buffer_size="3528" supportDevices="Bt_A2dp_Out"/>
+                        <streamProp format="s24le" sampleRates="96000" channelLayout="CH_LAYOUT_STEREO" buffer_size="11520" supportDevices="Bt_A2dp_Out"/>
+                    </streamProps>
+                    <attributes>
+                        <attribute name="flag" value="AUDIO_OUTPUT_FLAG_NORMAL"/>
+                    </attributes>
+                </pipe>
+            </pipes>
+            <devices>
+                <device name="Bt_A2dp_Out" type="DEVICE_TYPE_BLUETOOTH_A2DP" pin="PIN_OUT_BLUETOOTH_A2DP" role="output" supportPipes="a2dp_output"/>
+            </devices>
+        </adapter>
+        <adapter name="remote" supportSelectScene="0">
+            <pipes>
+                <pipe name="distributed_output" role="output">
+                    <paProp lib="libmodule-hdi-sink.z.so" role="sink" moduleName="Speaker"/>
+                    <streamProps>
+                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" bufferSize="3840" supportDevices="Distributed_Out"/>
+                    </streamProps>
+                    <attributes>
+                        <attribute name="flag" value="AUDIO_OUTPUT_FLAG_NORMAL"/>
+                    </attributes>
+                </pipe>
+                <pipe name="distributed_input" role="input">
+                    <paProp lib="libmodule-hdi-source.z.so" role="source" moduleName="Built_in_mic"/>
+                    <streamProps>
+                        <streamProp format="s16le" sampleRates="48000" channelLayout="CH_LAYOUT_STEREO" bufferSize="7680" supportDevices="Distributed_In"/>
+                    </streamProps>
+                    <attributes>
+                        <attribute name="flag" value="AUDIO_INPUT_FLAG_NORMAL"/>
+                    </attributes>
+                </pipe>
+            </pipes>
+            <devices>
+                <device name="Distributed_Out" type="DEVICE_TYPE_SPEAKER" pin="PIN_OUT_DAUDIO_DEFAULT" role="output" supportPipes="distributed_output"/>
+                <device name="Distributed_In" type="DEVICE_TYPE_MIC" pin="PIN_IN_DAUDIO_DEFAULT" role="input" supportPipes="distributed_input"/>
+            </devices>
+        </adapter>
+    </adapters>
+    <volumeGroups>
+        <groups>
+            <group name="volume_group">
+                <sink name="primary_out"/>
+            </group>
+        </groups>
+    </volumeGroups>
+    <interruptGroups>
+        <groups>
+            <group name="interrupt_group">
+                <sink name="primary_out"/>
+            </group>
+        </groups>
+    </interruptGroups>
+    <globalConfigs>
+        <defaultOutput adapter="primary" pipe="primary_output" device="Speaker"/>
+        <commonConfigs>
+            <attribute name="updateRouteSupport" value="true"/>
+            <attribute name="maxRendereres" value="128"/>
+            <attribute name="maxCapturers" value="16"/>
+        </commonConfigs>
+        <paConfigs>
+            <!-- audioLatency is no need any more after ipc, keeping it here just in case.-->
+            <attribute name="audioLatency" value="90"/>
+            <!-- sinkLatency is no need any more after ipc, keeping it here just in case.-->
+            <attribute name="sinkLatency" value="40"/>
+        </paConfigs>
+    </globalConfigs>
+</audioPolicyConfiguration>
