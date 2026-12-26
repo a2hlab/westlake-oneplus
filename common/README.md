@@ -69,6 +69,11 @@ vendor image. So it depends on the manifests and patches without running anythin
 `tools/` were written for it. Its shell scripts do not read `lib/phone.sh`: they take `HDC` and `SERIAL` from the
 environment.
 
+The OnePlus 15 ([`ports/infiniti`](../ports/infiniti)) follows the same pattern on Qualcomm SM8850 and its own GKI
+6.12.58 kernel: it reuses this build's `fajita` system and vendor images, adapted by
+`ports/infiniti/platform/adapt_images.py` alongside Turnip Adreno 840v2 / Mesa 25.0.7 Zink, AP-SPR display patches,
+HBP5 touch, SM8850 AudioReach (`tfa986x`), CDSP CamX camera, and Android-bridge HALs.
+
 ## What "shared" means here
 
 There is one OpenHarmony build: the community port's product `fajita`, with these patches. Its source pins and

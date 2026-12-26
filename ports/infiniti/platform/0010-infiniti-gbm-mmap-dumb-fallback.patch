@@ -1,0 +1,31 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
+@@ -409,7 +409,28 @@ void *GbmMmap(BufferHandle *buffer)
+     }
+     virAddr = mmap(nullptr, buffer->size, PROT_READ | PROT_WRITE, MAP_SHARED, buffer->fd, 0);
+     if (virAddr == reinterpret_cast<void *>(MAP_FAILED)) {
++        // SM8750 msm_drm dumb-buffer prime fds reject direct mmap(fd) with EINVAL;
++        // fall back to importing the prime fd on the render node and mapping via MAP_DUMB.
++        int drmFd = open(g_drmFileNode, O_RDWR | O_CLOEXEC);
++        if (drmFd >= 0) {
++            uint32_t gemHandle = 0;
++            if (drmPrimeFDToHandle(drmFd, buffer->fd, &gemHandle) == 0 && gemHandle != 0) {
++                struct drm_mode_map_dumb mapReq = {};
++                mapReq.handle = gemHandle;
++                if (drmIoctl(drmFd, DRM_IOCTL_MODE_MAP_DUMB, &mapReq) == 0) {
++                    virAddr = mmap(nullptr, buffer->size, PROT_READ | PROT_WRITE, MAP_SHARED,
++                                   drmFd, static_cast<off_t>(mapReq.offset));
++                }
++                struct drm_gem_close gemClose = {};
++                gemClose.handle = gemHandle;
++                drmIoctl(drmFd, DRM_IOCTL_GEM_CLOSE, &gemClose);
++            }
++            close(drmFd);
++        }
++    }
++    if (virAddr == reinterpret_cast<void *>(MAP_FAILED)) {
+         DISPLAY_LOGE("mmap failed errno %{public}s, fd : %{public}d", strerror(errno), buffer->fd);
++        return nullptr;
+     }
+     buffer->virAddr = virAddr;
+     return virAddr;
