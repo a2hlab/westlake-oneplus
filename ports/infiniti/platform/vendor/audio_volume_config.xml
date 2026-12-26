@@ -1,13 +1,11 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<!-- OnePlus 13 (dodge / SM8750) speaker & headset volume curves for OpenHarmony 7.0.
+<!-- OnePlus 15 (infiniti / SM8850) speaker & headset volume curves for OpenHarmony 7.0.
      Installed to /vendor/etc/audio/audio_volume_config.xml (/chipset/etc/audio/ in
      OHOS config_policy search order, overriding the flat generic -27..0 dB curves in
      /system/etc/audio/audio_volume_config.xml).
 
-     Derived from the OnePlus 13 stock ODM speaker volume tables calibrated for the
-     dual Awinic aw882xx (PID 0x2308) smart PAs running the factory Music profile
-     (aw_dev_0_volume=0, aw_dev_1_volume=0, preserving per-PA factory init_volume
-     stereo balance in aw882xx_acf.bin).
+     Calibrated for the dual NXP TFA986x smart PAs running the speaker profile
+     on MI2S-LPAIF-RX-PRIMARY (32-bit / 48 kHz).
 -->
 <audio_volume_config>
     <volume_type type="VOICE_CALL" minidx="1" maxidx="15" defaultidx="7">

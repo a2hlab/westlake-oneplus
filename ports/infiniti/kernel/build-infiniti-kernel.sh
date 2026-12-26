@@ -65,12 +65,12 @@ from pathlib import Path
 p = Path(sys.argv[1])
 text = p.read_text()
 if "CONFIG_HILOG=y\n" not in text:
-    anchor = "CONFIG_ASHMEM=y\n"
-    assert anchor in text, "missing CONFIG_ASHMEM=y anchor in gki_defconfig"
+    anchor = "CONFIG_ASHMEM_RUST=y\n"
+    assert anchor in text, "missing CONFIG_ASHMEM_RUST=y anchor in gki_defconfig"
     text = text.replace(anchor, anchor + "CONFIG_HILOG=y\nCONFIG_HIEVENT=y\n", 1)
 if "CONFIG_ACCESS_TOKENID=y\n" not in text:
-    anchor = "CONFIG_LIBNVDIMM=y\n"
-    assert anchor in text, "missing CONFIG_LIBNVDIMM=y anchor in gki_defconfig"
+    anchor = "CONFIG_INTERCONNECT=y\n"
+    assert anchor in text, "missing CONFIG_INTERCONNECT=y anchor in gki_defconfig"
     text = text.replace(anchor, anchor + "CONFIG_ACCESS_TOKENID=y\n", 1)
 p.write_text(text)
 PY

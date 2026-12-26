@@ -10,7 +10,9 @@ Run on the Linux build server after 05-build-oh.sh completes:
       [--composer-so path/to/libdisplay_composer_vendor.z.so] \
       [--buffer-so path/to/libdisplay_buffer_vendor.z.so] \
       [--touchd path/to/infiniti-touchd] \
+      [--hbp-shim-so path/to/libinfiniti_hbp_shim.so] \
       [--turnip-icd path/to/libvulkan_freedreno.so] \
+      [--mesa-zink-dir path/to/mesa-25.0.7-zink-libs] \
       [--make-data-img]
 """
 import argparse
@@ -83,6 +85,15 @@ ANDROID_MOUNT_DIRS = (
 
 DEVMODE_PARA_PATH = "/system/etc/param/hdc.para"
 DEVMODE_LINE = b"const.security.developermode.state=true\n"
+
+# Mesa 25.0.7 Zink-enabled system GLES/EGL libs that must replace fajita's stock
+# softpipe-only Mesa 25.0.1 libs in /system/lib64/ so render_service uses Turnip.
+MESA_ZINK_SYSTEM_LIBS = (
+    "libEGL_mesa.so",
+    "libGLESv1_CM.so.1.1.0",
+    "libGLESv2.so.2.0.0",
+    "libgallium_dri.so",
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -252,6 +263,7 @@ def adapt_system_image(
     src_system: Path,
     out_system: Path,
     turnip_icd: Path | None = None,
+    mesa_zink_dir: Path | None = None,
 ) -> None:
     out_system.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_system.parent) as td:
@@ -265,12 +277,14 @@ def adapt_system_image(
             if "Type: regular" in st:
                 cmds.append(f"rm {cfg}")
 
-        if turnip_icd is not None:
-            sys_lib_label = work / "label-sys-lib"
-            sys_lib_label.write_bytes(b"u:object_r:system_lib_file:s0\0")
-            sys_etc_label = work / "label-sys-etc"
-            sys_etc_label.write_bytes(b"u:object_r:system_etc_file:s0\0")
+        sys_lib_label = work / "label-sys-lib"
+        sys_lib_label.write_bytes(b"u:object_r:system_lib_file:s0\0")
+        sys_etc_label = work / "label-sys-etc"
+        sys_etc_label.write_bytes(b"u:object_r:system_etc_file:s0\0")
 
+        verified_sys_files: dict[str, bytes] = {}
+
+        if turnip_icd is not None:
             icd_target = "/system/lib64/libvulkan_freedreno.so"
             if "Inode:" in run_debugfs(img, f"stat {icd_target}"):
                 cmds.append(f"rm {icd_target}")
@@ -286,6 +300,7 @@ def adapt_system_image(
                     f"ea_set -f {sys_lib_label} {icd_target} security.selinux",
                 ]
             )
+            verified_sys_files[icd_target] = icd_bytes
 
             graphic_cfg_path = "/system/etc/init/graphic.cfg"
             if "Type: regular" in run_debugfs(img, f"stat {graphic_cfg_path}"):
@@ -304,14 +319,38 @@ def adapt_system_image(
                     ]
                 )
 
+        if mesa_zink_dir is not None:
+            for name in MESA_ZINK_SYSTEM_LIBS:
+                src_lib = mesa_zink_dir / name
+                if not src_lib.is_file():
+                    raise FileNotFoundError(f"missing Mesa Zink library: {src_lib}")
+                target = f"/system/lib64/{name}"
+                if "Inode:" in run_debugfs(img, f"stat {target}"):
+                    cmds.append(f"rm {target}")
+                lib_bytes = src_lib.read_bytes()
+                staged_lib = work / f"zink-{name}"
+                staged_lib.write_bytes(lib_bytes)
+                cmds.extend(
+                    [
+                        f"write {staged_lib} {target}",
+                        f"sif {target} mode 0100644",
+                        f"sif {target} uid 0",
+                        f"sif {target} gid 0",
+                        f"ea_set -f {sys_lib_label} {target} security.selinux",
+                    ]
+                )
+                verified_sys_files[target] = lib_bytes
+
         if cmds:
             run_debugfs_batch(img, cmds, work)
 
-        if turnip_icd is not None:
-            back = work / "readback-icd"
-            run_debugfs(img, f"dump /system/lib64/libvulkan_freedreno.so {back}")
-            if back.read_bytes() != turnip_icd.read_bytes():
-                raise RuntimeError("read-back mismatch for /system/lib64/libvulkan_freedreno.so")
+        for target, expected in verified_sys_files.items():
+            back = work / "readback-sys"
+            if back.exists():
+                back.unlink()
+            run_debugfs(img, f"dump {target} {back}")
+            if back.read_bytes() != expected:
+                raise RuntimeError(f"read-back mismatch for {target}")
 
         # In-place 1-block devmode patch preserving SELinux extended attributes.
         orig_para = run_debugfs_bytes(img, f"cat {DEVMODE_PARA_PATH}")
@@ -346,6 +385,7 @@ def adapt_vendor_image(
     composer_so: Path | None = None,
     buffer_so: Path | None = None,
     touchd_bin: Path | None = None,
+    hbp_shim_so: Path | None = None,
     turnip_icd: Path | None = None,
     rfkill_ko: Path | None = None,
     clock_bin: Path | None = None,
@@ -475,6 +515,7 @@ def adapt_vendor_image(
             "/bin/infiniti-mounts.sh": (VENDOR_SRC / "infiniti-mounts.sh").read_bytes(),
             "/bin/infiniti-bridge.sh": (VENDOR_SRC / "infiniti-bridge.sh").read_bytes(),
             "/bin/infiniti-android-root.sh": (VENDOR_SRC / "infiniti-android-root.sh").read_bytes(),
+            "/bin/infiniti-hbp5.sh": (VENDOR_SRC / "infiniti-hbp5.sh").read_bytes(),
         }
         for cam_sh in ("infiniti-camd.sh", "infiniti-camera-host.sh"):
             cam_sh_path = CAMERA_SRC / "vendor/bin" / cam_sh
@@ -498,6 +539,7 @@ def adapt_vendor_image(
         optional_libs = {
             "/lib64/libdisplay_composer_vendor.z.so": composer_so,
             "/lib64/passthrough/libdisplay_buffer_vendor.z.so": buffer_so,
+            "/lib64/libinfiniti_hbp_shim.so": hbp_shim_so,
             "/lib64/chipsetsdk/libvulkan_freedreno.so": turnip_icd,
             "/lib64/libaudio_render_adapter.z.so": audio_render_so,
             "/lib64/libaudio_capture_adapter.z.so": audio_capture_so,
@@ -604,6 +646,7 @@ def main() -> int:
     p.add_argument("--composer-so", type=Path, default=None, help="Optional patched libdisplay_composer_vendor.z.so")
     p.add_argument("--buffer-so", type=Path, default=None, help="Optional patched libdisplay_buffer_vendor.z.so")
     p.add_argument("--touchd", type=Path, default=None, help="Optional compiled infiniti-touchd ARM64 binary")
+    p.add_argument("--hbp-shim-so", type=Path, default=None, help="Optional compiled libinfiniti_hbp_shim.so for HBP5 touch")
     p.add_argument("--clock", type=Path, default=None, help="Optional compiled infiniti-clock ARM64 binary")
     p.add_argument("--audiod", type=Path, default=None, help="Optional compiled infiniti-audiod bionic ARM64 binary")
     p.add_argument("--audio-render-so", type=Path, default=None, help="Optional libaudio_render_adapter.z.so")
@@ -619,6 +662,12 @@ def main() -> int:
     p.add_argument("--cam-vdi-so", type=Path, default=None, help="Optional libcamera_host_vdi_impl_1.0.z.so")
     p.add_argument("--cam-hcb", type=Path, default=None, help="Optional compiled camera_host_config.hcb")
     p.add_argument("--turnip-icd", type=Path, default=None, help="Optional Turnip A8xx libvulkan_freedreno.so")
+    p.add_argument(
+        "--mesa-zink-dir",
+        type=Path,
+        default=None,
+        help="Optional directory with Mesa 25.0.7 Zink system libs (libEGL_mesa.so, libGLESv1_CM.so.1.1.0, libGLESv2.so.2.0.0, libgallium_dri.so)",
+    )
     p.add_argument("--rfkill-ko", type=Path, default=None, help="Optional GKI-signed rfkill.ko for Wi-Fi")
     p.add_argument("--make-data-img", action="store_true", help="Also generate empty 2048 MiB ext4 ohdata-infiniti.img")
     p.add_argument("--data-mib", type=int, default=2048)
@@ -629,13 +678,14 @@ def main() -> int:
 
     sys_out = out / "system-infiniti.img"
     ven_out = out / "vendor-infiniti.img"
-    adapt_system_image(args.oh_package / "images/system.img", sys_out, args.turnip_icd)
+    adapt_system_image(args.oh_package / "images/system.img", sys_out, args.turnip_icd, args.mesa_zink_dir)
     adapt_vendor_image(
         args.oh_package,
         ven_out,
         args.composer_so,
         args.buffer_so,
         args.touchd,
+        args.hbp_shim_so,
         args.turnip_icd,
         args.rfkill_ko,
         args.clock,

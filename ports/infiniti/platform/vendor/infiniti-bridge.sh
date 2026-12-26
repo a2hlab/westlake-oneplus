@@ -7,7 +7,16 @@ SKIP=/dev/.infiniti-bridge-skipped
 
 log() {
     echo "infiniti-bridge: $*" > /dev/kmsg
-    echo "$(cut -d' ' -f1 /proc/uptime) bridge: $*" >> /dev/.infiniti.log
+    line="$(cut -d' ' -f1 /proc/uptime) bridge: $*"
+    echo "$line" >> /dev/.infiniti.log
+    if [ -d /data/log/infiniti ]; then
+        echo "$line" >> /data/log/infiniti/boot.log
+    fi
+}
+
+crumb() {
+    log "step: $*"
+    [ -d /data/log/infiniti ] && sync
 }
 
 find_rproc() {
@@ -63,9 +72,16 @@ bring_up_audio() {
         sleep 0.1
     done
 
+    if [ ! -x /vendor/android/system/data/local/tmp/infiniti-audiod ] && [ ! -e /data/infiniti-force-adsp ]; then
+        log "infiniti-audiod not installed yet; deferring ADSP/audio bring-up"
+        return 1
+    fi
+
+    crumb "audio_dlkms"
     for mod in \
         frpc-adsprpc.ko \
         oplus_mm_kevent.ko oplus_mm_kevent_fb.ko \
+        oplus_typec_switch_i2c.ko wcd_usbss_i2c.ko \
         q6_pdr_dlkm.ko q6_notifier_dlkm.ko snd_event_dlkm.ko gpr_dlkm.ko \
         spf_core_dlkm.ko adsp_loader_dlkm.ko oplus_audio_daemon.ko audio_prm_dlkm.ko \
         audpkt_ion_dlkm.ko audio_pkt_dlkm.ko q6_dlkm.ko stub_dlkm.ko pinctrl_lpi_dlkm.ko \
@@ -78,7 +94,7 @@ bring_up_audio() {
         wcd939x_slave_dlkm.ko wcd939x_dlkm.ko swr_dmic_dlkm.ko \
         wsa883x_dlkm.ko wsa884x_dlkm.ko \
         oplus_audio_pa_manager.ko oplus_audio_sipa.ko oplus_audio_extend.ko \
-        oplus_audio_tfa98xx_v6.ko oplus_audio_aw882xx.ko \
+        oplus_audio_tfa98xx_v6.ko \
         btpower.ko btfmcodec.ko bt_fm_swr.ko btfm_slim_codec.ko lpass_bt_swr_dlkm.ko \
         hdmi_dlkm.ko \
         machine_dlkm.ko; do
@@ -109,6 +125,7 @@ bring_up_audio() {
     if [ -n "$ADSP_RP" ] && [ -w "$ADSP_RP/state" ]; then
         state=$(cat "$ADSP_RP/state" 2> /dev/null)
         if [ "$state" != "running" ]; then
+            crumb "start_adsp($ADSP_RP)"
             echo start > "$ADSP_RP/state" 2> /dev/null || true
         fi
     fi
@@ -124,7 +141,7 @@ bring_up_audio() {
     refresh_battery_host || true
 
     if [ ! -x /vendor/android/system/data/local/tmp/infiniti-audiod ]; then
-        log "infiniti-audiod not installed yet; ADSP+battery started"
+        log "infiniti-audiod not installed; ADSP+battery started"
         return 1
     fi
 
@@ -192,6 +209,7 @@ bring_up_wifi() {
         log "missing Wi-Fi modules (cnss2/qca_cld3_peach_v2/rfkill)"
         return 1
     fi
+    crumb "wifi_cnss"
     for mod in smem-mailbox.ko cnss_utils.ko cnss_prealloc.ko cnss_nl.ko \
                cnss_plat_ipc_qmi_svc.ko wlan_firmware_service.ko cnss2.ko; do
         insmod "$M/$mod" 2> /dev/null || true
@@ -202,9 +220,11 @@ bring_up_wifi() {
         sleep 0.1
     done
     if [ -w /sys/kernel/cnss/fs_ready ]; then
+        crumb "wifi_fs_ready"
         echo 1 > /sys/kernel/cnss/fs_ready 2> /dev/null || true
     fi
     insmod "$RFKILL" 2> /dev/null || true
+    crumb "wifi_peach_v2"
     for mod in cfg80211.ko rmnet_mem.ko gsim.ko ipam.ko qca_cld3_peach_v2.ko; do
         insmod "$M/$mod" 2> /dev/null || true
     done
@@ -217,6 +237,7 @@ bring_up_wifi() {
         log "/dev/wlan did not appear after insmod qca_cld3_peach_v2"
         return 1
     fi
+    crumb "wifi_dev_wlan_on"
     n=0
     while [ ! -d /sys/class/net/wlan0 ] && [ "$n" -lt 25 ]; do
         echo -n ON > /dev/wlan 2> /dev/null || true
@@ -262,9 +283,20 @@ bring_up_peripherals() {
         sleep 0.1
     done
 
-    for mod in stm_nfc_i2c.ko nxp-nci.ko msm_video.ko camera.ko camera_extension.ko msm-eva.ko; do
+    crumb "peripherals_dlkms"
+    for mod in stm_nfc_i2c.ko nxp-nci.ko msm_video.ko leds-qcom-flash.ko smmu_proxy_dlkm.ko camera.ko camera_extension.ko frpc-adsprpc.ko msm-eva.ko; do
         [ -f "$M/$mod" ] && insmod "$M/$mod" 2> /dev/null || true
     done
+
+    # Start SM8850 CDSP (remoteproc-cdsp) + cdsprpcd required by CamX JPEG still encoder.
+    service_control start infiniti_cdsprpcd > /dev/null 2>&1 || true
+    CDSP_RP=$(find_rproc "remoteproc-cdsp" || true)
+    if [ -n "$CDSP_RP" ] && [ -w "$CDSP_RP/state" ]; then
+        state=$(cat "$CDSP_RP/state" 2> /dev/null)
+        if [ "$state" != "running" ]; then
+            echo start > "$CDSP_RP/state" 2> /dev/null || true
+        fi
+    fi
 
     if [ -c /dev/video33 ]; then
         chown camera_host:vcodec /dev/video33 2> /dev/null || true
@@ -339,6 +371,23 @@ done
 
 log "udc=$(ls /sys/class/udc 2> /dev/null | tr '\n' ' ') dri=$(ls /dev/dri 2> /dev/null | tr '\n' ' ')"
 
+# Wait for /data mount before reading skip flags or arming the 40-second crash-loop breaker.
+n=0
+while ! grep -q ' /data ' /proc/mounts && [ "$n" -lt 150 ]; do
+    n=$((n + 1))
+    sleep 0.1
+done
+mkdir -p /data/log/infiniti 2> /dev/null || true
+if [ -e "$MARK" ]; then
+    rm -f "$MARK"
+    sync
+    : > "$SKIP"
+    log "previous boot died within 40 s: skipping extra driver bring-up on this boot"
+elif grep -q ' /data ' /proc/mounts; then
+    : > "$MARK"
+    sync
+fi
+
 if [ -e "$SKIP" ]; then
     log "skipped extra bring-up by crash-loop breaker"
 fi
@@ -363,7 +412,7 @@ else
     no_wifi &
 fi
 PERIPH_PID=""
-if [ ! -e "$SKIP" ]; then
+if [ ! -e "$SKIP" ] && [ ! -e /data/infiniti-skip-periph ]; then
     bring_up_peripherals &
     PERIPH_PID=$!
 fi

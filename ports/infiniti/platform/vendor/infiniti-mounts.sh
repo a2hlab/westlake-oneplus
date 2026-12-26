@@ -12,6 +12,17 @@ log() {
     echo "$(cut -d' ' -f1 /proc/uptime) mounts: $*" >> /dev/.infiniti.log
 }
 
+# Wait (bounded 5 s) for device-mapper nodes and slot-A firmware partitions.
+n=0
+while [ ! -b "$MAP/android_vendor_dlkm" ] || [ ! -b /dev/block/by-name/dsp_a ]; do
+    n=$((n + 1))
+    if [ "$n" -gt 50 ]; then
+        log "required block devices missing after 5 s"
+        break
+    fi
+    sleep 0.1
+done
+
 mount_dm() {
     mkdir -p "$A/$1"
     grep -q " $A/$1 " /proc/mounts && return 0

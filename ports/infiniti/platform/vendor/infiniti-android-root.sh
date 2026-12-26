@@ -38,7 +38,14 @@ up() {
             "$R/data/vendor/olog" \
             "$R/data/vendor/omcf" \
             "$R/data/vendor/pddump" \
+            "$R/data/vendor/touch/log" \
+            "$R/data/vendor/touch/test" \
+            "$R/data/vendor/touch/record" \
+            "$R/data/vendor/touch/simulate" \
+            "$R/data/vendor/touch/upload" \
+            "$R/data/vendor/touchconfig" \
             "$R/data/local/tmp"
+        chmod 0777 "$R/data/vendor/touch" "$R/data/vendor/touchconfig" 2> /dev/null || true
     fi
 
     if ! mounted "$R/mnt"; then
@@ -82,6 +89,10 @@ up() {
             chmod 0755 "$R/data/local/tmp/$bin"
         fi
     done
+    if [ -f /vendor/lib64/libinfiniti_hbp_shim.so ]; then
+        cp /vendor/lib64/libinfiniti_hbp_shim.so "$R/data/local/tmp/libinfiniti_hbp_shim.so"
+        chmod 0644 "$R/data/local/tmp/libinfiniti_hbp_shim.so"
+    fi
     return 0
 }
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Offline unit tests for OnePlus 15 (infiniti / CPH2747 / SM8850, slot A) port."""
 import json
+import struct
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -29,7 +31,7 @@ class TestInfinitiPhase1(unittest.TestCase):
         self.assertEqual(src["gki"]["build_id"], "15898589")
         self.assertTrue(src["gki"]["exact_byte_match"])
 
-    def test_boot_v4_roundtrip(self):
+    def test_boot_v4_roundtrip_and_avb_footer(self):
         kernel = b"K" * 8192
         img = build_boot_v4.build_boot_v4(kernel=kernel, os_version=0x200001A9, cmdline="hardware=infiniti")
         parsed = build_boot_v4.parse_boot_v4(img)
@@ -43,6 +45,21 @@ class TestInfinitiPhase1(unittest.TestCase):
         parsed_init = build_boot_v4.parse_boot_v4(init_img)
         self.assertEqual(parsed_init["kernel"], b"")
         self.assertEqual(parsed_init["ramdisk"], ramdisk)
+
+        # Synthetic stock image with AVB0 block + AVBf footer
+        stock = bytearray(65536)
+        stock[: len(init_img)] = init_img
+        vbmeta_off = 32768
+        vbmeta_blob = b"AVB0" + b"\x01" * 252
+        stock[vbmeta_off : vbmeta_off + len(vbmeta_blob)] = vbmeta_blob
+        struct.pack_into(">4sIIQQQ", stock, len(stock) - 64, b"AVBf", 1, 0, len(init_img), vbmeta_off, len(vbmeta_blob))
+        patched = build_boot_v4.attach_avb_footer_from_stock(init_img, bytes(stock))
+        self.assertEqual(len(patched), len(stock))
+        self.assertEqual(patched[-64:-60], b"AVBf")
+        magic, _maj, _min, orig_sz, off, sz = struct.unpack_from(">4sIIQQQ", patched, len(patched) - 64)
+        self.assertEqual(magic, b"AVBf")
+        self.assertEqual(orig_sz, build_boot_v4.page_align(len(init_img)))
+        self.assertEqual(patched[off : off + sz], vbmeta_blob)
 
     def test_super_plan_preserves_android_slot_a(self):
         sample_lpdump = """
@@ -100,13 +117,66 @@ class TestInfinitiPhase1(unittest.TestCase):
             self.assertIn(["fastboot", "-s", "SERIAL", "set_active", "a"], boot_cmds)
             self.assertNotIn(["fastboot", "-s", "SERIAL", "set_active", "b"], boot_cmds)
 
-    def test_adapt_images_configs(self):
+    def test_adapt_images_configs_and_zink(self):
         cfg = json.loads(adapt_images.build_infiniti_init_cfg())
         self.assertIn("/vendor/etc/init.infiniti.usb.cfg", cfg["import"])
         para = adapt_images.build_infiniti_product_para()
         self.assertIn("const.build.product=infiniti", para)
         self.assertIn("const.product.model=CPH2747", para)
         self.assertIn("const.distributed_file_property.enabled=false", para)
+
+        stripped = json.loads(
+            adapt_images.strip_softpipe_graphic_cfg(
+                json.dumps(
+                    {
+                        "jobs": [
+                            {
+                                "name": "boot",
+                                "cmds": [
+                                    "export LIBGL_ALWAYS_SOFTWARE 1",
+                                    "export GALLIUM_DRIVER softpipe",
+                                    "start render_service",
+                                ],
+                            }
+                        ]
+                    }
+                )
+            )
+        )
+        self.assertEqual(stripped["jobs"][0]["cmds"], ["start render_service"])
+        self.assertIn("libEGL_mesa.so", adapt_images.MESA_ZINK_SYSTEM_LIBS)
+        self.assertIn("libgallium_dri.so", adapt_images.MESA_ZINK_SYSTEM_LIBS)
+
+    def test_bridge_cfg_hbp5_audio_and_camera_configs(self):
+        bridge_cfg = json.loads((ROOT / "platform/vendor/infiniti_bridge.cfg").read_text())
+        svc_names = {s["name"] for s in bridge_cfg["services"]}
+        for req in (
+            "infiniti_bridge",
+            "infiniti_touchd",
+            "infiniti_hbp5",
+            "infiniti_clock",
+            "infiniti_adsprpcd",
+            "infiniti_audioadsprpcd",
+            "infiniti_sscrpcd",
+            "infiniti_cdsprpcd",
+            "infiniti_audiod",
+            "infiniti_btd",
+            "infiniti_rmt_storage",
+            "infiniti_tftp_server",
+            "infiniti_camd",
+        ):
+            self.assertIn(req, svc_names)
+
+        self.assertTrue((ROOT / "platform/infiniti_hbp_shim.c").is_file())
+        self.assertTrue((ROOT / "platform/vendor/infiniti-hbp5.sh").is_file())
+        self.assertTrue((ROOT / "camera/vendor/bin/infiniti-camd.sh").is_file())
+        self.assertTrue((ROOT / "camera/vendor/bin/infiniti-camera-host.sh").is_file())
+
+        cam_profiles = json.loads((ROOT / "camera/vendor/sys_prod/etc/camera/CameraProfiles.json").read_text())
+        self.assertIsInstance(cam_profiles, dict)
+
+        for xml_name in ("audio_policy_config.xml", "audio_volume_config.xml"):
+            ET.fromstring((ROOT / "platform/vendor" / xml_name).read_text())
 
     def test_kernel_patch_and_manifest_exist(self):
         patch = (ROOT / "kernel/0001-ohos-ipc-and-logging-6.12.patch").read_text()

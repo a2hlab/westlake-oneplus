@@ -141,6 +141,44 @@ def compress_ramdisk(cpio_bytes: bytes, lz4_bin: str | None = None) -> bytes:
     return out
 
 
+def attach_avb_footer_from_stock(new_payload: bytes, stock_full: bytes) -> bytes:
+    """Preserve stock partition size, AVB0 vbmeta block, and updated AVBf footer.
+
+    Matches how Magisk patches init_boot_a so Qualcomm ABL's avb_slot_verify() finds
+    a structurally valid AVBf/AVB0 chain on unlocked CN->Global OnePlus 15 bootloaders.
+    """
+    if len(stock_full) < 64 or stock_full[-64:-60] != b"AVBf":
+        return new_payload
+    magic, ver_maj, ver_min, _orig_sz, vbmeta_off, vbmeta_sz = struct.unpack_from(
+        ">4sIIQQQ", stock_full, len(stock_full) - 64
+    )
+    if magic != b"AVBf" or vbmeta_off + vbmeta_sz > len(stock_full) - 64:
+        raise ValueError("invalid stock AVB footer")
+    vbmeta_blob = stock_full[vbmeta_off : vbmeta_off + vbmeta_sz]
+    if vbmeta_blob[:4] != b"AVB0":
+        raise ValueError("stock AVB footer does not point to AVB0")
+
+    aligned_payload = page_align(len(new_payload))
+    if aligned_payload + vbmeta_sz > len(stock_full) - 64:
+        raise ValueError("new payload + AVB0 exceeds partition size")
+
+    out = bytearray(len(stock_full))
+    out[: len(new_payload)] = new_payload
+    out[aligned_payload : aligned_payload + vbmeta_sz] = vbmeta_blob
+    struct.pack_into(
+        ">4sIIQQQ",
+        out,
+        len(stock_full) - 64,
+        b"AVBf",
+        ver_maj,
+        ver_min,
+        aligned_payload,
+        aligned_payload,
+        vbmeta_sz,
+    )
+    return bytes(out)
+
+
 def pack_boot_pair(
     *,
     stock_boot: Path,
@@ -151,9 +189,12 @@ def pack_boot_pair(
     out_dir: Path,
     extra_cmdline: str = "hardware=infiniti default_boot_device=soc/1d84000.ufshc",
     lz4_bin: str | None = None,
+    preserve_avb: bool = True,
 ) -> tuple[Path, Path]:
-    boot_meta = parse_boot_v4(stock_boot.read_bytes())
-    init_meta = parse_boot_v4(stock_init_boot.read_bytes())
+    stock_boot_bytes = stock_boot.read_bytes()
+    stock_init_bytes = stock_init_boot.read_bytes()
+    boot_meta = parse_boot_v4(stock_boot_bytes)
+    init_meta = parse_boot_v4(stock_init_bytes)
     if init_meta["ramdisk"][:4] != LZ4_LEGACY_MAGIC:
         raise ValueError("stock init_boot ramdisk is not legacy LZ4")
 
@@ -168,6 +209,10 @@ def pack_boot_pair(
         os_version=init_meta["os_version"],
         cmdline=init_meta["cmdline"],
     )
+
+    if preserve_avb:
+        new_boot = attach_avb_footer_from_stock(new_boot, stock_boot_bytes)
+        new_init_boot = attach_avb_footer_from_stock(new_init_boot, stock_init_bytes)
 
     rb = parse_boot_v4(new_boot)
     ri = parse_boot_v4(new_init_boot)
