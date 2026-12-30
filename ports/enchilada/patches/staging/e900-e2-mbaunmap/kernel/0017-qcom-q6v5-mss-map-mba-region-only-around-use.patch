@@ -1,0 +1,128 @@
+From: Sibi Sankar <sibis@codeaurora.org>
+Subject: remoteproc: qcom_q6v5_mss: map/unmap MBA region before/after use
+
+The application processor accessing the MBA region after assigning it to
+the remote Q6 would lead to an XPU violation. Fix this by un-mapping the
+MBA region post firmware copy and MBA text log dumps.
+
+Signed-off-by: Sibi Sankar <sibis@codeaurora.org>
+Link: https://lore.kernel.org/r/1604473422-29639-2-git-send-email-sibis@codeaurora.org
+[bjorn: Renamed "ptr" to "mba_region"]
+Signed-off-by: Bjorn Andersson <bjorn.andersson@linaro.org>
+(cherry picked from commit a7ed5e57bdbab48a6e4cf0a7156c2616844b531e, v5.11-rc1)
+
+Backport notes (westlake-oneplus, staged topic e900-e2-mbaunmap; 900e experiment E2, not for release):
+- Upstream a7ed5e57bdba depends on 04ff5d19cf6e ("remoteproc: qcom_q6v5_mss: Replace ioremap with memremap", same
+  author). That change is already in this 5.10.194 tree: q6v5_mpss_load, qcom_q6v5_dump_segment and the metadata
+  path use memremap/memunmap, and no ioremap_wc/iounmap remains apart from the MBA mapping removed here. So nothing
+  of 04ff5d19cf6e is added.
+- a7ed5e57bdba applies with line offsets only (-2/+4/+33); the code is upstream's, unchanged. GPL-2.0, as the file.
+- Hypothesis under test (evidence/oh7-drivers-20261215/900E-ROOTCAUSE.md, candidate A): 5.10.194 keeps the MBA carveout
+  (memory@96500000, no-map) mapped write-combined from probe on, so a CPU access may reach it while the Q6 owns it
+  (about 12.5 -> 15.4 s on a good boot), giving the boot-time 900e. E2 is the single change of that arm: 900e going to
+  0 over >= 15 boots supports the hypothesis.
+- CONFIG_QCOM_Q6V5_MSS=m (in the built .config of r1e/r2, config-r2.txt): the change is in qcom_q6v5_mss.ko,
+  which lives in the system image (/system/lib/modules/5.10.194-sdm845); Image and DTB are unchanged. Test with the
+  matching system image (images/oh7-drivers-e900/).
+- Numbering: 0016 is the separate staged topic e900-e1-nowifi (draft PR "900e experiment E1"); the two topics are
+  alternative arms and are not applied together.
+
+diff --git a/drivers/remoteproc/qcom_q6v5_mss.c b/drivers/remoteproc/qcom_q6v5_mss.c
+index 3d975ecd9..8b60b0d30 100644
+--- a/drivers/remoteproc/qcom_q6v5_mss.c
++++ b/drivers/remoteproc/qcom_q6v5_mss.c
+@@ -187,7 +187,6 @@ struct q6v5 {
+ 	size_t total_dump_size;
+ 
+ 	phys_addr_t mba_phys;
+-	void *mba_region;
+ 	size_t mba_size;
+ 	size_t dp_size;
+ 
+@@ -412,7 +411,7 @@ static int q6v5_xfer_mem_ownership(struct q6v5 *qproc, int *current_perm,
+ 				   current_perm, next, perms);
+ }
+ 
+-static void q6v5_debug_policy_load(struct q6v5 *qproc)
++static void q6v5_debug_policy_load(struct q6v5 *qproc, void *mba_region)
+ {
+ 	const struct firmware *dp_fw;
+ 
+@@ -420,7 +419,7 @@ static void q6v5_debug_policy_load(struct q6v5 *qproc)
+ 		return;
+ 
+ 	if (SZ_1M + dp_fw->size <= qproc->mba_size) {
+-		memcpy(qproc->mba_region + SZ_1M, dp_fw->data, dp_fw->size);
++		memcpy(mba_region + SZ_1M, dp_fw->data, dp_fw->size);
+ 		qproc->dp_size = dp_fw->size;
+ 	}
+ 
+@@ -430,6 +429,7 @@ static void q6v5_debug_policy_load(struct q6v5 *qproc)
+ static int q6v5_load(struct rproc *rproc, const struct firmware *fw)
+ {
+ 	struct q6v5 *qproc = rproc->priv;
++	void *mba_region;
+ 
+ 	/* MBA is restricted to a maximum size of 1M */
+ 	if (fw->size > qproc->mba_size || fw->size > SZ_1M) {
+@@ -437,8 +437,16 @@ static int q6v5_load(struct rproc *rproc, const struct firmware *fw)
+ 		return -EINVAL;
+ 	}
+ 
+-	memcpy(qproc->mba_region, fw->data, fw->size);
+-	q6v5_debug_policy_load(qproc);
++	mba_region = memremap(qproc->mba_phys, qproc->mba_size, MEMREMAP_WC);
++	if (!mba_region) {
++		dev_err(qproc->dev, "unable to map memory region: %pa+%zx\n",
++			&qproc->mba_phys, qproc->mba_size);
++		return -EBUSY;
++	}
++
++	memcpy(mba_region, fw->data, fw->size);
++	q6v5_debug_policy_load(qproc, mba_region);
++	memunmap(mba_region);
+ 
+ 	return 0;
+ }
+@@ -545,6 +553,7 @@ static void q6v5_dump_mba_logs(struct q6v5 *qproc)
+ {
+ 	struct rproc *rproc = qproc->rproc;
+ 	void *data;
++	void *mba_region;
+ 
+ 	if (!qproc->has_mba_logs)
+ 		return;
+@@ -553,12 +562,16 @@ static void q6v5_dump_mba_logs(struct q6v5 *qproc)
+ 				    qproc->mba_size))
+ 		return;
+ 
+-	data = vmalloc(MBA_LOG_SIZE);
+-	if (!data)
++	mba_region = memremap(qproc->mba_phys, qproc->mba_size, MEMREMAP_WC);
++	if (!mba_region)
+ 		return;
+ 
+-	memcpy(data, qproc->mba_region, MBA_LOG_SIZE);
+-	dev_coredumpv(&rproc->dev, data, MBA_LOG_SIZE, GFP_KERNEL);
++	data = vmalloc(MBA_LOG_SIZE);
++	if (data) {
++		memcpy(data, mba_region, MBA_LOG_SIZE);
++		dev_coredumpv(&rproc->dev, data, MBA_LOG_SIZE, GFP_KERNEL);
++	}
++	memunmap(mba_region);
+ }
+ 
+ static int q6v5proc_reset(struct q6v5 *qproc)
+@@ -1638,12 +1651,6 @@ static int q6v5_alloc_memory_region(struct q6v5 *qproc)
+ 
+ 	qproc->mba_phys = r.start;
+ 	qproc->mba_size = resource_size(&r);
+-	qproc->mba_region = devm_ioremap_wc(qproc->dev, qproc->mba_phys, qproc->mba_size);
+-	if (!qproc->mba_region) {
+-		dev_err(qproc->dev, "unable to map memory region: %pa+%zx\n",
+-			&r.start, qproc->mba_size);
+-		return -EBUSY;
+-	}
+ 
+ 	if (!child) {
+ 		node = of_parse_phandle(qproc->dev->of_node,
