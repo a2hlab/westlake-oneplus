@@ -1,0 +1,18 @@
+# OpenHarmony 7 kernel configuration fragment for CMF Phone 1 (tetris / MT6878)
+# Target kernel: common-android14-6.1-2026-03 (Linux 6.1.162, build 15242664, 4k pages)
+#
+# Already built into the running GKI 6.1.162 config:
+#   CONFIG_ANDROID_BINDER_IPC=y
+#   CONFIG_ANDROID_BINDERFS=y
+#   CONFIG_ASHMEM=y
+#   CONFIG_BLK_DEV_DM=y
+#   CONFIG_EROFS_FS=y
+#   CONFIG_EXT4_FS=y
+#   CONFIG_SECURITY_SELINUX=y
+#   CONFIG_STAGING=y
+
+CONFIG_ACCESS_TOKENID=y
+CONFIG_HILOG=y
+CONFIG_HILOG_BUFFER_SIZE=4096
+CONFIG_HIEVENT=y
+CONFIG_BBOX_BUFFER_SIZE=2048

@@ -1,0 +1,64 @@
+{
+  "model": "CMF Phone 1",
+  "product": "TetrisEEA",
+  "device": "Tetris",
+  "model_number": "A015",
+  "codename": "tetris",
+  "soc": "MT6878",
+  "soc_marketing": "MediaTek Dimensity 7300",
+  "platform": "mt6878",
+  "android_release": "16",
+  "sdk": 36,
+  "build_display_id": "B4.1-260928-1140",
+  "page_size": 4096,
+  "active_slot": "_a",
+  "slot_a_bootable": true,
+  "slot_b_bootable": false,
+  "kernel_release": "6.1.162-android14-11-g65896c4edca1-ab15242664",
+  "kernel_gki_build_id": "15242664",
+  "kernel_image_sha256": "c230a4ca7f8658b22cf4d8c906f6cf11298e5dad739f2cd9984f91a7ba860b90",
+  "kernel_image_size": 35637760,
+  "kernel_lz4_sha256": "b16a0ade6b083b84412dbb52857e7116386b9ca2633d8fd4fab1a7d6372b2e62",
+  "kernel_lz4_size": 16630187,
+  "super_bytes": 9663676416,
+  "super_highest_android_sector": 11706048,
+  "display": {
+    "driver": "mediatek",
+    "connector": "card0-DSI-1",
+    "modes": ["1080x2400"],
+    "backlight": "/sys/class/leds/lcd-backlight",
+    "max_brightness": 4095
+  },
+  "gpu": {
+    "model": "Mali-G615 MC2",
+    "arch": "Valhall CSF",
+    "kernel_module": "mali_kbase_mt6878_r44",
+    "device_node": "/dev/mali0",
+    "android_lib": "/vendor/lib64/egl/mt6878/libGLES_mali.so",
+    "android_vulkan": "/vendor/lib64/hw/mt6878/vulkan.mali.so"
+  },
+  "touch": {
+    "controller": "focaltech_tp",
+    "input_name": "fts_ts",
+    "max_x": 1080,
+    "max_y": 2400,
+    "evdev_native": true
+  },
+  "usb": {
+    "controller": "mtu3",
+    "udc": "11201000.usb0"
+  },
+  "wifi": {
+    "driver": "wlan_drv_gen4m_6878",
+    "bus_driver": "conninfra"
+  },
+  "audio": {
+    "card": "mt6878-mt6369",
+    "smart_pa": "aw882xx",
+    "codec": "mt6369"
+  },
+  "camera": {
+    "isp": "mtk-cam-isp7sp",
+    "android_provider": "/vendor/lib64/hw/mt6878/android.hardware.camera.provider@2.6-impl-mediatek.so"
+  }
+}

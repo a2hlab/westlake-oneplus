@@ -1,0 +1,80 @@
+diff --git a/wlan/chip/wifi_hal/wifi_ioctl.cpp b/wlan/chip/wifi_hal/wifi_ioctl.cpp
+index 88e91fe1b..9a814cb7c 100644
+--- a/wlan/chip/wifi_hal/wifi_ioctl.cpp
++++ b/wlan/chip/wifi_hal/wifi_ioctl.cpp
+@@ -28,29 +28,38 @@ static int32_t SendCommandToDriverByInterfaceName(int32_t sock, char *cmd, const
+ {
+     struct ifreq ifr;
+     int32_t ret = -1;
+-    WifiPrivCmd privCmd;
+ 
+     if (cmd == nullptr || interfaceName == nullptr) {
+         HDF_LOGE("SendCommandToDriver: cmd is null or interfaceName is null.");
+         return HAL_INVALID_ARGS;
+     }
+     (void)memset_s(&ifr, sizeof(ifr), 0, sizeof(ifr));
+-    (void)memset_s(&privCmd, sizeof(privCmd), 0, sizeof(privCmd));
++    /* Heap-allocate WifiPrivCmd with a MAX_PRIV_CMD_SIZE trailing guard so
++     * drivers that write a raw response string straight to ifr_data (e.g.
++     * MediaTek wlan_drv_gen4m returning "UNSUPPORTED") cannot corrupt the stack. */
++    size_t boxSize = sizeof(WifiPrivCmd) + MAX_PRIV_CMD_SIZE;
++    WifiPrivCmd *privCmd = static_cast<WifiPrivCmd *>(OsalMemCalloc(boxSize));
++    if (privCmd == nullptr) {
++        HDF_LOGE("%{public}s :OsalMemCalloc privCmd fail", __func__);
++        return HAL_NONE;
++    }
+ #if (defined(LINUX_VERSION_CODE) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+-    privCmd.buf = static_cast<unsigned char *>(OsalMemCalloc(MAX_PRIV_CMD_SIZE));
+-    if (privCmd.buf == nullptr) {
++    unsigned char *allocBuf = static_cast<unsigned char *>(OsalMemCalloc(MAX_PRIV_CMD_SIZE));
++    privCmd->buf = allocBuf;
++    if (allocBuf == nullptr) {
+         HDF_LOGE("%{public}s :OsalMemCalloc fail", __func__);
++        OsalMemFree(privCmd);
+         return HAL_NONE;
+     }
+ #endif
+     do {
+-        if (memcpy_s(privCmd.buf, MAX_PRIV_CMD_SIZE, cmd, MAX_CMD_LEN) != EOK) {
++        if (memcpy_s(privCmd->buf, MAX_PRIV_CMD_SIZE, cmd, MAX_CMD_LEN) != EOK) {
+             HDF_LOGE("memcpy_s privCmd fail");
+             break;
+         }
+-        privCmd.size = MAX_PRIV_CMD_SIZE;
+-        privCmd.len = MAX_CMD_LEN;
+-        ifr.ifr_data = reinterpret_cast<char *>(&privCmd);
++        privCmd->size = MAX_PRIV_CMD_SIZE;
++        privCmd->len = MAX_CMD_LEN;
++        ifr.ifr_data = reinterpret_cast<char *>(privCmd);
+         if (strcpy_s(ifr.ifr_name, IFNAMSIZ, interfaceName) != EOK) {
+             HDF_LOGE("strcpy_s ifr fail");
+             break;
+@@ -63,17 +72,26 @@ static int32_t SendCommandToDriverByInterfaceName(int32_t sock, char *cmd, const
+             } else {
+                 ret = HAL_NONE;
+             }
++            break;
+         }
++#if (defined(LINUX_VERSION_CODE) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
++        if (privCmd->buf != allocBuf) {
++            HDF_LOGE("%{public}s :driver clobbered ifr_data privCmd->buf", __func__);
++            ret = HAL_NOT_SUPPORTED;
++            break;
++        }
++#endif
+         (void)memset_s(cmd, MAX_CMD_LEN, 0, MAX_CMD_LEN);
+-        if (memcpy_s(cmd, MAX_CMD_LEN, privCmd.buf, MAX_CMD_LEN - 1) != EOK) {
++        if (memcpy_s(cmd, MAX_CMD_LEN, privCmd->buf, MAX_CMD_LEN - 1) != EOK) {
+             HDF_LOGE("%{public}s :memcpy_s cmd fail", __func__);
+             ret = HAL_NONE;
+             break;
+         }
+     } while (0);
+ #if (defined(LINUX_VERSION_CODE) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 4, 0))
+-    OsalMemFree(privCmd.buf);
++    OsalMemFree(allocBuf);
+ #endif
++    OsalMemFree(privCmd);
+     return ret;
+ }
+ 

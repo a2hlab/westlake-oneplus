@@ -1,0 +1,28 @@
+# CMF Phone 1 by Nothing (A015 / Tetris, SoC MT6878 / Dimensity 7300) model constants
+# Matches westlake-oneplus/ports/<codename>/model.sh conventions.
+
+MODEL_NAME="CMF Phone 1"
+MODEL_CODENAME="tetris"
+MODEL_PRODUCT="A015"
+MODEL_DEVICE="Tetris"
+MODEL_SOC="MT6878"
+MODEL_PLATFORM="mt6878"
+MODEL_BOOT_SLOT="a"
+MODEL_SLOT_INDEX="0"
+
+KERNEL_RELEASE="6.1.162-android14-11-g65896c4edca1-ab15242664"
+BOOT_HEADER_VERSION="4"
+BOOT_PAGE_SIZE="4096"
+BOOT_DEVICE="soc/112b0000.ufshci"
+USB_UDC="11201000.usb0"
+
+SUPER_BYTES="9663676416"
+DISPLAY_CONNECTOR="card0-DSI-1"
+DISPLAY_WIDTH="1080"
+DISPLAY_HEIGHT="2400"
+BACKLIGHT_PATH="/sys/class/leds/lcd-backlight"
+
+TOUCH_DRIVER="focaltech_tp"
+TOUCH_INPUT_NAME="fts_ts"
+TOUCH_MAX_X="1080"
+TOUCH_MAX_Y="2400"

@@ -1,0 +1,174 @@
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_device.cpp
+@@ -194,6 +194,11 @@ void DrmDevice::FindAllConnector(const drmModeResPtr &res)
+             DISPLAY_LOGE("can not get connector mode %{public}d", i);
+             continue;
+         }
++        if (connector->connector_type != DRM_MODE_CONNECTOR_DSI ||
++            connector->connection != DRM_MODE_CONNECTED) {
++            drmModeFreeConnector(connector);
++            continue;
++        }
+         std::shared_ptr<DrmConnector> drmConnector = std::make_shared<DrmConnector>(*connector, mDrmFd);
+         ret = drmConnector->Init(*this);
+         drmModeFreeConnector(connector);
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_encoder.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_encoder.cpp
+@@ -40,13 +40,16 @@ int32_t DrmEncoder::PickIdleCrtcId(IdMapPtr<DrmCrtc> &crtcs, uint32_t &crtcId)
+     crtc = crtcIter->second;
+     DISPLAY_CHK_RETURN((crtc == nullptr), DISPLAY_FAILURE, DISPLAY_LOGE("crtc is null"));
+ 
+-    if (!crtc->CanBind()) {
++    // mediatek-drm leaves encoder->crtc_id == 0 before the first commit, so the fallback
++    // to crtcs.begin() can pick a CRTC whose pipe is outside mPossibleCrtcs (e.g. crtc-2 for DSI-1).
++    if (!crtc->CanBind() || (((1U << crtc->GetPipe()) & mPossibleCrtcs) == 0)) {
+         crtc = nullptr;
+         for (const auto &posCrtcPair : crtcs) {
+             auto &posCrts = posCrtcPair.second;
+             DISPLAY_LOGD("try crtc id : %{public}d", posCrts->GetId());
+-            if (posCrts->CanBind() && ((1 << posCrts->GetPipe()) & mPossibleCrtcs)) {
++            if (posCrts->CanBind() && ((1U << posCrts->GetPipe()) & mPossibleCrtcs)) {
+                 crtc = posCrts;
++                break;
+             }
+         }
+     }
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/hdi_drm_composition.cpp
+@@ -159,7 +159,6 @@ int32_t HdiDrmComposition::PowerDown()
+ 
+ int32_t HdiDrmComposition::Apply(bool modeSet)
+ {
+-    uint64_t crtcOutFence = -1;
+     int ret;
+     std::unique_ptr<DrmModeBlock> modeBlock;
+     int drmFd = mDrmDevice->GetDrmFd();
+@@ -170,13 +169,9 @@ int32_t HdiDrmComposition::Apply(bool modeSet)
+         DISPLAY_LOGE("drm atomic alloc failed errno %{public}d", errno));
+     AtomicReqPtr atomicReqPtr = AtomicReqPtr(pset);
+ 
+-    // set the outFence property
+-    ret = drmModeAtomicAddProperty(atomicReqPtr.Get(), mCrtc->GetId(), mCrtc->GetOutFencePropId(),
+-        (uint64_t)&crtcOutFence);
+-
+-    DISPLAY_LOGD("Apply Set OutFence crtc id: %{public}d, fencePropId %{public}d", mCrtc->GetId(),
+-        mCrtc->GetOutFencePropId());
+-    DISPLAY_CHK_RETURN((ret < 0), DISPLAY_FAILURE, DISPLAY_LOGE("set the outfence property of crtc failed "));
++    // mediatek-drm's standard CRTC OUT_FENCE_PTR sync_file does not signal (MTK uses custom
++    // present_fence timelines). Since drmModeAtomicCommit below is synchronous (no NONBLOCK),
++    // omit OUT_FENCE_PTR and report an already-signaled (-1) release fence.
+ 
+     // set the plane info.
+     DISPLAY_LOGD("mCompLayers size %{public}zd", mCompLayers.size());
+@@ -201,11 +196,9 @@ int32_t HdiDrmComposition::Apply(bool modeSet)
+     for (auto layer : mCompLayers) {
+         static_cast<HdiDrmLayer *>(layer)->FramebufferCommitted();
+     }
+-    // set the release fence
++    // synchronous commit already completed; report an already-signaled release fence
+     for (auto layer : mCompLayers) {
+-        layer->SetReleaseFence(dup(static_cast<int32_t>(crtcOutFence)));
++        layer->SetReleaseFence(-1);
+     }
+-    close(static_cast<int32_t>(crtcOutFence));
+-    crtcOutFence = -1;
+     return DISPLAY_SUCCESS;
+ }
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_vsync_worker.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_vsync_worker.cpp
+@@ -15,6 +15,8 @@
+ 
+ #include "drm_vsync_worker.h"
+ #include <chrono>
++#include <time.h>
++#include <unistd.h>
+ #include "display_log.h"
+ #include "drm_device.h"
+ 
+@@ -83,8 +85,18 @@ uint64_t DrmVsyncWorker::WaitNextVBlank(unsigned int &sq)
+             }
+     };
+     int ret = drmWaitVBlank(mDrmFd, &vblank);
+-    DISPLAY_CHK_RETURN((ret < 0), 0,
+-        DISPLAY_LOGE("wait vblank failed ret :　%{public}d　errno %{public}d", ret, errno));
++    if (ret < 0) {
++        static uint32_t errCount = 0;
++        if ((errCount++ % 300) == 0) {
++            DISPLAY_LOGE("wait vblank failed ret : %{public}d errno %{public}d (count=%{public}u)",
++                         ret, errno, errCount);
++        }
++        usleep(16666);
++        struct timespec ts = {};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        sq = errCount;
++        return static_cast<uint64_t>(ts.tv_sec) * SEC_TO_NSEC + static_cast<uint64_t>(ts.tv_nsec);
++    }
+     sq = vblank.reply.sequence;
+     return (uint64_t)(vblank.reply.tval_sec * SEC_TO_NSEC + vblank.reply.tval_usec * USEC_TO_NSEC);
+ }
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_connector.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_device/drm_connector.cpp
+@@ -124,10 +124,10 @@ int32_t DrmConnector::ReadBacklight(uint32_t &level)
+ {
+     unsigned raw = 0;
+     unsigned maxLevel = 0;
+-    FILE *current = fopen("/sys/class/backlight/panel0-backlight/brightness", "r");
++    FILE *current = fopen("/sys/class/leds/lcd-backlight/brightness", "r");
+     bool valid = current && fscanf(current, "%u", &raw) == 1;
+     if (current) fclose(current);
+-    FILE *maximum = fopen("/sys/class/backlight/panel0-backlight/max_brightness", "r");
++    FILE *maximum = fopen("/sys/class/leds/lcd-backlight/max_brightness", "r");
+     valid = maximum && fscanf(maximum, "%u", &maxLevel) == 1 && maxLevel > 0 && valid;
+     if (maximum) fclose(maximum);
+     if (!valid) {
+@@ -146,7 +146,7 @@ int32_t DrmConnector::WriteBacklight(uint32_t level)
+     const int32_t buffer_size = 10;
+     char buffer[buffer_size];
+ 
+-    brFd = open("/sys/class/backlight/panel0-backlight/brightness", O_WRONLY | O_CLOEXEC);
++    brFd = open("/sys/class/leds/lcd-backlight/brightness", O_WRONLY | O_CLOEXEC);
+     if (brFd < 0) {
+         DISPLAY_LOGE("open Brightness file failed\n");
+         return DISPLAY_NOT_SUPPORT;
+@@ -159,7 +159,7 @@ int32_t DrmConnector::WriteBacklight(uint32_t level)
+         return DISPLAY_FAILURE;
+     }
+ 
+-    FILE *maximum = fopen("/sys/class/backlight/panel0-backlight/max_brightness", "r");
++    FILE *maximum = fopen("/sys/class/leds/lcd-backlight/max_brightness", "r");
+     unsigned maxLevel = 0;
+     bool valid = maximum && fscanf(maximum, "%u", &maxLevel) == 1 && maxLevel > 0;
+     if (maximum) fclose(maximum);
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
+@@ -40,6 +40,6 @@ using namespace OHOS::HDI::Display::Composer::V1_0;
+ using namespace OHOS::HDI::Display::Buffer::V1_0;
+ 
+-const char *g_drmFileNode = "/dev/dri/renderD128";
++const char *g_drmFileNode = "/dev/dri/card0";
+ static GrallocManager *g_grallocManager = nullptr;
+ static pthread_mutex_t g_lock;
+ 
+@@ -221,6 +221,11 @@ static int32_t InitGbmDevice(const char *drmFile, GrallocManager *grallocManager
+             DISPLAY_LOGE("drm file:%{public}s open failed %{public}s", drmFile, strerror(errno));
+             return HDF_ERR_BAD_FD;
+         }
++        // mediatek-drm exposes only primary node /dev/dri/card0 (no renderD128).
++        // Drop master so allocator_host never blocks composer_host modesetting.
++        if (drmIsMaster(drmFd)) {
++            drmDropMaster(drmFd);
++        }
+         struct gbm_device *gbmDevice = hdi_gbm_create_device(drmFd);
+         grallocManager->drmFd = drmFd;
+         if (gbmDevice == nullptr) {
+--- a/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/hi_gbm_internal.h
++++ b/device/soc/qualcomm/sdm845/hardware/display/src/display_gralloc/hi_gbm_internal.h
+@@ -24,7 +24,7 @@
+  * height is not a multiple of 4 got GPU writes past its end (IOMMU write faults, and with them corrupted
+  * command streams: CP illegal instruction, hang recovery). The pitch is a multiple of 32 pixels already. */
+ #define HEIGHT_ALIGN 16U
+-#define WIDTH_ALIGN 8U
++#define WIDTH_ALIGN 64U
+ 
+ #define MAX_PLANES 3
+ 

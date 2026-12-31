@@ -1,0 +1,93 @@
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index b93a27a5545..bd8c2a7720b 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -1114,7 +1114,7 @@ ohos_is_n30_scanout_fd(int fd)
+    drmVersionPtr version = drmGetVersion(fd);
+    if (!version)
+       return false;
+-   bool match = strcmp(version->name, "msm_drm") == 0;
++   bool match = strcmp(version->name, "msm_drm") == 0 || strcmp(version->name, "mediatek") == 0;
+    drmFreeVersion(version);
+    return match && drmGetCap(fd, DRM_CAP_DUMB_BUFFER, &dumb) == 0 && dumb &&
+           drmGetCap(fd, DRM_CAP_PRIME, &prime) == 0 &&
+@@ -1255,15 +1255,25 @@ ohos_open_device(_EGLDisplay *disp, bool swrast)
+ #endif
+ 
+    if (swrast) {
+-      int fd = loader_open_device("/dev/dri/renderD128");
+-      if (fd >= 0) {
+-         if (ohos_is_n30_scanout_fd(fd)) {
+-            dri2_dpy->fd_render_gpu = fd;
+-            if (ohos_probe_device(disp, true))
+-               return EGL_TRUE;
+-            dri2_dpy->fd_render_gpu = -1;
++      static const char *const swrast_nodes[] = {
++         "/dev/dri/renderD128",
++         "/dev/dri/card0",
++      };
++      for (size_t i = 0; i < ARRAY_SIZE(swrast_nodes); i++) {
++         int fd = loader_open_device(swrast_nodes[i]);
++         if (fd >= 0) {
++            if (drmIsMaster(fd))
++               drmDropMaster(fd);
++            if (ohos_is_n30_scanout_fd(fd)) {
++               dri2_dpy->fd_render_gpu = fd;
++               dri2_dpy->fd_display_gpu = fd;
++               if (ohos_probe_device(disp, true))
++                  return EGL_TRUE;
++               dri2_dpy->fd_render_gpu = -1;
++               dri2_dpy->fd_display_gpu = -1;
++            }
++            close(fd);
+          }
+-         close(fd);
+       }
+    }
+ 
+@@ -1390,9 +1400,10 @@ dri2_initialize_ohos(_EGLDisplay *disp)
+ 
+    dri2_dpy->fd_display_gpu = dri2_dpy->fd_render_gpu;
+ 
+-   /* A screen made without a DRM node (zink) has no DRM EGLDevice either. */
++   /* A screen made without a DRM node (zink) or on a display-only KMS node
++    * (kms_swrast) has no render-capable DRM EGLDevice. */
+    if (!dri2_dpy->pure_swrast &&
+-       !dri2_setup_device(disp, dri2_dpy->fd_render_gpu < 0)) {
++       !dri2_setup_device(disp, dri2_dpy->swrast || dri2_dpy->fd_render_gpu < 0)) {
+       err = "DRI2: failed to setup EGLDevice";
+       goto cleanup;
+    }
+diff --git a/src/egl/main/eglapi.c b/src/egl/main/eglapi.c
+index f0cb9c0da8b..f805d07afba 100644
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -404,7 +404,8 @@ _eglConvertAttribsToInt(const EGLAttrib *attr_list)
+ static void
+ setenv_to_ohos(void)
+ {
+-   setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 0);
++   if (!debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false))
++      setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 0);
+    setenv("MESA_GLES_VERSION_OVERRIDE", "3.2", 0);
+    setenv("MESA_SHADER_CACHE_DIR", "/data/storage/el2/base/cache/", 1);
+ }
+@@ -692,6 +693,9 @@ eglInitialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
+    _EGLDisplay *disp = _eglLockDisplay(dpy);
+ 
+    util_cpu_trace_init();
++#if DETECT_OS_OHOS
++   setenv_to_ohos();
++#endif
+    _EGL_FUNC_START(disp, EGL_OBJECT_DISPLAY_KHR, NULL);
+ 
+    _eglDeviceRefreshList();
+@@ -708,7 +712,7 @@ eglInitialize(EGLDisplay dpy, EGLint *major, EGLint *minor)
+                  "Found 'LIBGL_ALWAYS_SOFTWARE' set, will use a CPU renderer");
+ 
+       const char *env = os_get_option("MESA_LOADER_DRIVER_OVERRIDE");
+-      disp->Options.Zink = env && !strcmp(env, "zink");
++      disp->Options.Zink = !disp->Options.ForceSoftware && env && !strcmp(env, "zink");
+ 
+       const char *gallium_hud_env = os_get_option("GALLIUM_HUD");
+       disp->Options.GalliumHudWarn =

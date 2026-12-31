@@ -1,0 +1,19 @@
+--- a/third_party/wpa_supplicant/wpa_supplicant-2.9_standard/src/drivers/driver_nl80211.c
++++ b/third_party/wpa_supplicant/wpa_supplicant-2.9_standard/src/drivers/driver_nl80211.c
+@@ -6970,12 +6970,14 @@
+ 			 * NL80211_ATTR_SAE_PASSWORD is related and was added
+ 			 * at the same time as NL80211_WPA_VERSION_3.
+ 			 */
++			/* MediaTek wlan_drv_gen4m_6878 mtk_cfg80211_connect only checks
++			 * NL80211_WPA_VERSION_2 (bit 1); sending VERSION_3 alone leaves
++			 * u4WpaVersion=NONE and Support akm bmap=0x0, rejecting WPA3-SAE. */
++			ver |= NL80211_WPA_VERSION_2;
+ 			if (nl80211_attr_supported(drv,
+ 						   NL80211_ATTR_SAE_PASSWORD) &&
+ 			    wpa_key_mgmt_sae(params->key_mgmt_suite))
+ 				ver |= NL80211_WPA_VERSION_3;
+-			else
+-				ver |= NL80211_WPA_VERSION_2;
+ 		}
+ 
+ 		wpa_printf(MSG_DEBUG, "  * WPA Versions 0x%x", ver);
