@@ -69,6 +69,13 @@ vendor image. So it depends on the manifests and patches without running anythin
 `tools/` were written for it. Its shell scripts do not read `lib/phone.sh`: they take `HDC` and `SERIAL` from the
 environment.
 
+The CMF Phone 1 ([`ports/tetris`](../ports/tetris)) follows the same pattern on MediaTek Dimensity 7300 (`MT6878`)
+and its own GKI 6.1.162 kernel: it reuses this build's `fajita` system and vendor images, adapted by
+`ports/tetris/platform/adapt_images.py` (LZ4HC EROFS `ohroot_a` + 64 MiB `ohvendor_a` + 2,064 MiB `ohdata_a` inside
+`super`'s unmapped free tail) alongside ARM Mali-G615 MC2 over Venus + Mesa 25.0.7 Zink, `mediatek-drm` display
+patches, native `fts_ts` evdev touch, `mt6878-mt6369` + `aw882xx` ALSA audio, MT6878 ISP7SP camera, and
+Android-bridge HALs.
+
 ## What "shared" means here
 
 There is one OpenHarmony build: the community port's product `fajita`, with these patches. Its source pins and

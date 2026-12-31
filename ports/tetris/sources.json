@@ -1,0 +1,18 @@
+{
+  "gki": {
+    "build_id": "15242664",
+    "branch": "common-android14-6.1-2026-03",
+    "kernel_release": "6.1.162-android14-11-g65896c4edca1-ab15242664",
+    "common_commit": "65896c4edca1614fb2844dc27399c9347d28f86d",
+    "manifest_url": "https://ci.android.com/builds/submitted/15242664/kernel_aarch64/latest/raw/manifest_15242664.xml",
+    "image_sha256": "c230a4ca7f8658b22cf4d8c906f6cf11298e5dad739f2cd9984f91a7ba860b90",
+    "image_bytes": 35637760,
+    "image_lz4_sha256": "b16a0ade6b083b84412dbb52857e7116386b9ca2633d8fd4fab1a7d6372b2e62",
+    "image_lz4_bytes": 16630187
+  },
+  "gpu": {
+    "hardware": "ARM Mali-G615 MC2 (Valhall CSF)",
+    "android_driver_version": "Valhall r44p1-01eac0",
+    "mesa_zink": "25.0.7"
+  }
+}

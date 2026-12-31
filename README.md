@@ -8,6 +8,7 @@ phone model and one for what the models share.
 |---|---|---|---|
 | OnePlus 6 | `enchilada`, SDM845 | 7.0.0.38 with SceneBoard; 6.1.0.31 before it (the releases up to `v6.1.0.31-r2`) | [ports/enchilada](ports/enchilada/README.md) |
 | OnePlus Nord N30 5G (CPH2513) | `larry`, SM6375 | 7.0.0.38 on the phone's own 5.4 kernel, as the only system on the phone | [ports/larry](ports/larry/README.md) |
+| CMF Phone 1 by Nothing (A015) | `tetris`, MT6878 | 7.0.0.38 on GKI 6.1.162 (0 KMI diffs), dual-booted beside Nothing OS 4.1 in `super` free tail | [ports/tetris](ports/tetris/README.md) |
 
 ## Layout
 
@@ -23,6 +24,7 @@ common/                  shared by every model
 ports/<codename>/        one phone model: kernel patches, build, install and boot scripts, tools, documents
   enchilada/             OnePlus 6
   larry/                 OnePlus Nord N30 5G
+  tetris/                CMF Phone 1 by Nothing
 ```
 
 - **`common/`** holds what does not depend on the phone in the hand: which OpenHarmony sources are built, the

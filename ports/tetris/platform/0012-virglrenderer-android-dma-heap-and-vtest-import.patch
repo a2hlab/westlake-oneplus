@@ -1,0 +1,287 @@
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+index 162255e..479e1ec 100644
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -10,7 +10,11 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+-#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
++#if defined(__ANDROID__)
++#include <fcntl.h>
++#include <linux/dma-heap.h>
++#include <sys/ioctl.h>
++#elif defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+ #include <fcntl.h>
+ #include <linux/udmabuf.h>
+ #include <sys/ioctl.h>
+@@ -98,7 +102,50 @@ vkr_select_dma_buf_mem_type_index(struct vkr_device *dev,
+    return VK_SUCCESS;
+ }
+ 
+-#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
++#if defined(__ANDROID__)
++
++static VkResult
++vkr_fix_alloc_info_with_udmabuf_import(struct vkr_device *dev,
++                                       VkMemoryAllocateInfo *alloc_info,
++                                       struct vkr_blob_mem_info *local_info)
++{
++   struct vkr_physical_device *physical_dev = dev->physical_device;
++   const size_t size = align(alloc_info->allocationSize, getpagesize());
++   struct dma_heap_allocation_data alloc = {
++      .len = size,
++      .fd_flags = O_RDWR | O_CLOEXEC,
++   };
++   if (ioctl(physical_dev->udmabuf_dev_fd, DMA_HEAP_IOCTL_ALLOC, &alloc) != 0) {
++      vkr_log("DMA_HEAP_IOCTL_ALLOC(%zu) failed (%s)", size, strerror(errno));
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++   int udmabuf_fd = (int)alloc.fd;
++   int fd = os_dupfd_cloexec(udmabuf_fd);
++   if (fd < 0) {
++      close(udmabuf_fd);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++   const VkResult result = vkr_select_dma_buf_mem_type_index(dev, fd, alloc_info);
++   if (result != VK_SUCCESS) {
++      close(fd);
++      close(udmabuf_fd);
++      return result;
++   }
++   alloc_info->allocationSize = size;
++   local_info->udmabuf_fd = udmabuf_fd;
++   local_info->fd = (VkImportMemoryFdInfoKHR){
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .pNext = alloc_info->pNext,
++      .fd = fd,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   alloc_info->pNext = &local_info->fd;
++   vkr_sanitize_forced_import_info(alloc_info);
++   local_info->valid_fd_types = 1 << VIRGL_RESOURCE_FD_DMABUF;
++   return VK_SUCCESS;
++}
++
++#elif defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+ 
+ static VkResult
+ vkr_fix_alloc_info_with_udmabuf_import(struct vkr_device *dev,
+@@ -569,6 +616,9 @@ vkr_fix_export_info(struct vkr_device *dev,
+       return vkr_fix_alloc_info_with_host_ptr_import(dev, alloc_info, local_info);
+ #endif
+ 
++   if (physical_dev->udmabuf_dev_fd >= 0)
++      return vkr_fix_alloc_info_with_udmabuf_import(dev, alloc_info, local_info);
++
+    /* TODO: support AHB export allocation */
+    return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+ }
+@@ -710,6 +760,7 @@ vkr_dispatch_vkAllocateMemory(struct vn_dispatch_context *dispatch,
+ 
+    struct vkr_device_memory *mem = vkr_device_memory_create_and_add(ctx, args);
+    if (!mem) {
++      vkr_log("vkAllocateMemory FAILED ret=%d is_import=%d memType=%u size=%llu spoof=%d fd=%d", (int)args->ret, (int)is_import, alloc_info->memoryTypeIndex, (unsigned long long)alloc_info->allocationSize, (int)physical_dev->mem_type_spoof, blob_info.fd.fd);
+       if (blob_info.fd.fd >= 0)
+          close(blob_info.fd.fd);
+       if (blob_info.gbm_bo)
+@@ -813,6 +864,7 @@ vkr_dispatch_vkGetMemoryResourcePropertiesMESA(
+          return;
+ 
+       args->pMemoryResourceProperties->memoryTypeBits = mem_fd_props.memoryTypeBits;
++      vkr_physical_device_mem_type_spoof(dev->physical_device, &args->pMemoryResourceProperties->memoryTypeBits);
+       break;
+    }
+    case VIRGL_RESOURCE_FD_SHM: {
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index 7a2ab7e..c39a7d4 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -59,7 +59,44 @@ vkr_physical_device_is_shm_alloc_supported(void)
+    return vkr_shm_alloc_supported;
+ }
+ 
+-#if defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
++#if defined(__ANDROID__)
++#include <fcntl.h>
++#include <sys/ioctl.h>
++#include <linux/dma-heap.h>
++
++static int udmabuf_dev_fd = -1;
++
++static void
++vkr_udmabuf_init_once(void)
++{
++   const char *paths[] = { "/dev/dma_heap/system-uncached", "/dev/dma_heap/system" };
++   for (size_t i = 0; i < ARRAY_SIZE(paths); i++) {
++      int dev_fd = open(paths[i], O_RDONLY | O_CLOEXEC);
++      if (dev_fd < 0)
++         continue;
++      struct dma_heap_allocation_data alloc = {
++         .len = getpagesize(),
++         .fd_flags = O_RDWR | O_CLOEXEC,
++      };
++      if (ioctl(dev_fd, DMA_HEAP_IOCTL_ALLOC, &alloc) == 0) {
++         close(alloc.fd);
++         udmabuf_dev_fd = dev_fd;
++         vkr_log("using dma_heap %s for exportable/mappable blobs", paths[i]);
++         return;
++      }
++      close(dev_fd);
++   }
++}
++
++static inline int
++vkr_physical_device_get_udmabuf_dev_fd(void)
++{
++   static once_flag udmabuf_once_flag = ONCE_FLAG_INIT;
++   call_once(&udmabuf_once_flag, vkr_udmabuf_init_once);
++   return udmabuf_dev_fd;
++}
++
++#elif defined(HAVE_LINUX_UDMABUF_H) && defined(HAVE_MEMFD_CREATE)
+ #include <linux/udmabuf.h>
+ #include <sys/ioctl.h>
+ 
+diff --git a/src/virgl_util.c b/src/virgl_util.c
+index 785a774..9fe8ab5 100644
+--- a/src/virgl_util.c
++++ b/src/virgl_util.c
+@@ -49,6 +49,7 @@
+ #include <stdio.h>
+ 
+ #ifdef HAVE_DMABUF_H
++typedef uint64_t u64;
+ #include <linux/dma-buf.h>
+ #include <sys/ioctl.h>
+ #endif
+diff --git a/vtest/vtest.h b/vtest/vtest.h
+index b2708a2..93e23dd 100644
+--- a/vtest/vtest.h
++++ b/vtest/vtest.h
+@@ -112,6 +112,7 @@ int vtest_drm_sync_timeline_wait(uint32_t length_dw);
+ int vtest_drm_sync_query(uint32_t length_dw);
+ int vtest_drm_sync_transfer(uint32_t length_dw);
+ int vtest_resource_export_fd(uint32_t length_dw);
++int vtest_resource_import_dmabuf(uint32_t length_dw);
+ 
+ void vtest_set_max_length(uint32_t length);
+ 
+diff --git a/vtest/vtest_protocol.h b/vtest/vtest_protocol.h
+index 1bd515c..911e405 100644
+--- a/vtest/vtest_protocol.h
++++ b/vtest/vtest_protocol.h
+@@ -93,6 +93,7 @@
+ #define VCMD_DRM_SYNC_QUERY 36
+ #define VCMD_DRM_SYNC_TRANSFER 37
+ #define VCMD_RESOURCE_EXPORT_FD 38
++#define VCMD_RESOURCE_IMPORT_DMABUF 39
+ 
+ #define VCMD_RES_CREATE_SIZE 10
+ #define VCMD_RES_CREATE_RES_HANDLE 0 /* must be 0 since protocol version 3 */
+@@ -349,4 +350,10 @@ struct vcmd_submit_cmd2_batch {
+ #define VCMD_RESOURCE_EXPORT_FD_RES_HANDLE 0
+ /* rsp fd */
+ 
++#define VCMD_RES_IMPORT_DMABUF_SIZE 3
++#define VCMD_RES_IMPORT_DMABUF_SIZE_LO 0
++#define VCMD_RES_IMPORT_DMABUF_SIZE_HI 1
++#define VCMD_RES_IMPORT_DMABUF_FLAGS 2
++/* req dmabuf fd; rsp res_id */
++
+ #endif /* VTEST_PROTOCOL */
+diff --git a/vtest/vtest_renderer.c b/vtest/vtest_renderer.c
+index dd11cf8..ec19eba 100644
+--- a/vtest/vtest_renderer.c
++++ b/vtest/vtest_renderer.c
+@@ -1479,6 +1479,60 @@ int vtest_resource_create_blob(UNUSED uint32_t length_dw)
+    return 0;
+ }
+ 
++
++int vtest_resource_import_dmabuf(UNUSED uint32_t length_dw)
++{
++   struct vtest_context *ctx = vtest_get_current_context();
++   uint32_t buf[VCMD_RES_IMPORT_DMABUF_SIZE];
++   uint32_t resp_buf[VTEST_HDR_SIZE + 1];
++   struct virgl_renderer_resource_import_blob_args args;
++   struct vtest_resource *res;
++   int fd, ret;
++
++   ret = ctx->input->read(ctx->input, buf, sizeof(buf));
++   if (ret != sizeof(buf))
++      return -1;
++
++   fd = vtest_receive_fd(ctx->input->data.fd);
++   if (fd < 0)
++      return report_failed_call("vtest_receive_fd", fd);
++
++   res = vtest_new_resource(0);
++   if (!res) {
++      close(fd);
++      return -ENOMEM;
++   }
++
++   memset(&args, 0, sizeof(args));
++   args.res_handle = res->res_id;
++   args.blob_mem = VIRGL_RENDERER_BLOB_MEM_HOST3D;
++   args.fd_type = VIRGL_RENDERER_BLOB_FD_TYPE_DMABUF;
++   args.fd = fd;
++   args.size = buf[VCMD_RES_IMPORT_DMABUF_SIZE_LO] |
++               ((uint64_t)buf[VCMD_RES_IMPORT_DMABUF_SIZE_HI] << 32);
++
++   ret = virgl_renderer_resource_import_blob(&args);
++   if (ret) {
++      close(fd);
++      vtest_unref_resource(res);
++      return report_failed_call("virgl_renderer_resource_import_blob", ret);
++   }
++
++   virgl_renderer_ctx_attach_resource(ctx->ctx_id, res->res_id);
++
++   resp_buf[VTEST_CMD_LEN] = 1;
++   resp_buf[VTEST_CMD_ID] = VCMD_RESOURCE_IMPORT_DMABUF;
++   resp_buf[VTEST_CMD_DATA_START] = res->res_id;
++   ret = vtest_block_write(ctx->out_fd, resp_buf, sizeof(resp_buf));
++   if (ret < 0) {
++      vtest_unref_resource(res);
++      return ret;
++   }
++
++   util_hash_table_set(ctx->resource_table, intptr_to_pointer(res->res_id), res);
++   return 0;
++}
++
+ int vtest_resource_unref(UNUSED uint32_t length_dw)
+ {
+    struct vtest_context *ctx = vtest_get_current_context();
+diff --git a/vtest/vtest_server.c b/vtest/vtest_server.c
+index 64a29e1..117267a 100644
+--- a/vtest/vtest_server.c
++++ b/vtest/vtest_server.c
+@@ -33,6 +33,7 @@
+ #include <stdlib.h>
+ #include <sys/types.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <netinet/in.h>
+ #include <sys/un.h>
+ #include <fcntl.h>
+@@ -422,7 +423,8 @@ static void vtest_server_open_socket(void)
+       goto err;
+    }
+ 
+-   if (listen(server.socket, 1) < 0){
++   chmod(un.sun_path, 0666);
++   if (listen(server.socket, 64) < 0){
+       goto err;
+    }
+ 
+@@ -730,6 +732,7 @@ static const struct vtest_command {
+    HANDLER(DRM_SYNC_TRANSFER,           drm_sync_transfer,         true   ),
+ #endif /* ENABLE_DRM */
+    HANDLER(RESOURCE_EXPORT_FD,          resource_export_fd,        true   ),
++   HANDLER(RESOURCE_IMPORT_DMABUF,      resource_import_dmabuf,    true   ),
+ };
+ 
+ static int vtest_client_dispatch_commands(struct vtest_client *client)

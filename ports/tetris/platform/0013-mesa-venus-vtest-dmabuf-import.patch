@@ -1,0 +1,359 @@
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index b93a27a5545..d24f8b98354 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -323,14 +323,34 @@ ohos_clean_new_buffer(struct ANativeWindowBuffer *buf)
+ #endif
+ 
+ static EGLBoolean
+-ohos_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf)
++ohos_window_is_permanent_error(int32_t err)
++{
++   /* NATIVE_ERROR_INVALID_ARGUMENTS / NO_CONSUMER / CONSUMER_DISCONNECTED */
++   return err == 40001000 || err == 41202000 || err == 41211000;
++}
++
++static EGLBoolean
++ohos_window_dequeue_buffer(struct dri2_egl_surface *dri2_surf, int32_t *out_err)
+ {
+    struct dri2_egl_display *dri2_dpy =
+       dri2_egl_display(dri2_surf->base.Resource.Display);
+-   int fence_fd;
+-
+-   if (ANativeWindow_dequeueBuffer(dri2_surf->window, &dri2_surf->buffer,
+-                                   &fence_fd))
++   int fence_fd = -1;
++   int32_t ret = ANativeWindow_dequeueBuffer(dri2_surf->window, &dri2_surf->buffer,
++                                             &fence_fd);
++   /* OHOS NativeWindowRequestBuffer is non-blocking and returns transient
++    * NATIVE_ERROR_NO_BUFFER (40601000) when all queue slots are briefly busy
++    * (e.g. during DRM commit or power transitions). Retry briefly before giving up.
++    */
++   for (int tries = 0; ret != 0 && tries < 25; tries++) {
++      if (ohos_window_is_permanent_error(ret))
++         break;
++      usleep(2000);
++      ret = ANativeWindow_dequeueBuffer(dri2_surf->window, &dri2_surf->buffer,
++                                        &fence_fd);
++   }
++   if (out_err)
++      *out_err = ret;
++   if (ret != 0)
+       return EGL_FALSE;
+ 
+    /* Only the GPU (zink) screen has no DRM fd. */
+@@ -387,8 +407,27 @@ ohos_window_enqueue_buffer(_EGLDisplay *disp,
+     * consumer is responsible for closing it. Caller must not use the fd
+     * after passing it to queueBuffer.
+     */
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
+    int fence_fd = dri2_surf->out_fence_fd;
+    dri2_surf->out_fence_fd = -1;
++   /* When the backend does not expose native sync fds (e.g. Venus over vtest),
++    * out_fence_fd is -1, which tells the OHOS consumer the buffer is ready
++    * immediately. Wait for the GPU fence here before queuing so consumers and
++    * DRM scanout never read partially-rendered or freshly-zeroed frames.
++    */
++   if (fence_fd < 0 && !dri2_dpy->pure_swrast && !dri2_dpy->swrast) {
++      _EGLContext *ctx = _eglGetCurrentContext();
++      if (ctx) {
++         struct dri2_egl_context *dri2_ctx = dri2_egl_context(ctx);
++         void *fence = dri_create_fence(dri2_ctx->dri_context);
++         if (fence) {
++            dri_client_wait_sync(dri2_ctx->dri_context, fence,
++                                 __DRI2_FENCE_FLAG_FLUSH_COMMANDS,
++                                 UINT64_MAX);
++            dri_destroy_fence(dri2_dpy->dri_screen_render_gpu, fence);
++         }
++      }
++   }
+    ANativeWindow_queueBuffer(dri2_surf->window, dri2_surf->buffer, fence_fd);
+ 
+    dri2_surf->buffer = NULL;
+@@ -454,7 +493,7 @@ ohos_create_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
+       }
+ 
+       /* Required buffer caching slots. */
+-      buffer_count = 3; // default use 3 buffer
++      buffer_count = 8; // track rotating 4+ slot OHOS BufferQueues
+ 
+       dri2_surf->color_buffers =
+          calloc(buffer_count, sizeof(*dri2_surf->color_buffers));
+@@ -558,9 +597,11 @@ update_buffers(struct dri2_egl_surface *dri2_surf)
+       return 0;
+ 
+    /* try to dequeue the next back buffer */
+-   if (!dri2_surf->buffer && !ohos_window_dequeue_buffer(dri2_surf)) {
+-      _eglLog(_EGL_WARNING, "Could not dequeue buffer from native window");
+-      dri2_surf->base.Lost = EGL_TRUE;
++   int32_t deq_err = 0;
++   if (!dri2_surf->buffer && !ohos_window_dequeue_buffer(dri2_surf, &deq_err)) {
++      _eglLog(_EGL_WARNING, "Could not dequeue buffer from native window (err=%d)", deq_err);
++      if (ohos_window_is_permanent_error(deq_err))
++         dri2_surf->base.Lost = EGL_TRUE;
+       return -1;
+    }
+    BufferHandle *handle = GetBufferHandleFromNative(dri2_surf->buffer);
+diff --git a/src/gallium/drivers/zink/zink_resource.c b/src/gallium/drivers/zink/zink_resource.c
+index 612532829a1..79e806491c8 100644
+--- a/src/gallium/drivers/zink/zink_resource.c
++++ b/src/gallium/drivers/zink/zink_resource.c
+@@ -2422,12 +2422,7 @@ overwrite:
+       }
+    }
+ 
+-   /* Host visible buffer also need to check completion when set PIPE_MAP_UNSYNCHRONIZED flags */
+-   bool host_visible_completed = true;
+-   if ((usage & PIPE_MAP_UNSYNCHRONIZED) && res->obj->host_visible)
+-      host_visible_completed = zink_resource_usage_check_completion(screen, res, ZINK_RESOURCE_ACCESS_RW);
+-
+-   if (!(usage & PIPE_MAP_UNSYNCHRONIZED) || !host_visible_completed) {
++   if (!(usage & PIPE_MAP_UNSYNCHRONIZED)) {
+       if (usage & PIPE_MAP_WRITE) {
+          if (!(usage & PIPE_MAP_READ)) {
+             zink_resource_usage_try_wait(ctx, res, ZINK_RESOURCE_ACCESS_RW);
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index c1289fc4a94..4e696290a2d 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1481,6 +1481,8 @@ zink_is_format_supported(struct pipe_screen *pscreen,
+ static void
+ zink_set_damage_region(struct pipe_screen *pscreen, struct pipe_resource *pres, unsigned int nrects, const struct pipe_box *rects)
+ {
++   if (!pres)
++      return;
+    struct zink_resource *res = zink_resource(pres);
+ 
+    if (nrects == 0) {
+@@ -2368,6 +2370,8 @@ zink_create_exportable_semaphore(struct zink_screen *screen)
+ VkSemaphore
+ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_resource *res)
+ {
++   if (!VKSCR(ImportSemaphoreFdKHR))
++      return VK_NULL_HANDLE;
+    VkSemaphore sem = VK_NULL_HANDLE;
+ #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+    struct dma_buf_export_sync_file export = {
+@@ -2426,6 +2430,8 @@ zink_screen_export_dmabuf_semaphore(struct zink_screen *screen, struct zink_reso
+ bool
+ zink_screen_import_dmabuf_semaphore(struct zink_screen *screen, struct zink_resource *res, VkSemaphore sem)
+ {
++   if (!VKSCR(GetSemaphoreFdKHR))
++      return false;
+ #if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+    const VkSemaphoreGetFdInfoKHR get_fd_info = {
+       .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+@@ -3046,6 +3052,8 @@ init_driver_workarounds(struct zink_screen *screen)
+    case VK_DRIVER_ID_MESA_TURNIP:
+    case VK_DRIVER_ID_MESA_NVK:
+    case VK_DRIVER_ID_MESA_LLVMPIPE:
++   case VK_DRIVER_ID_MESA_VENUS:
++   case VK_DRIVER_ID_ARM_PROPRIETARY:
+       screen->driver_workarounds.can_do_invalid_linear_modifier = true;
+       break;
+    default:
+diff --git a/src/virtio/vtest/vtest_protocol.h b/src/virtio/vtest/vtest_protocol.h
+index c48be146ec5..e96a43e6ec9 100644
+--- a/src/virtio/vtest/vtest_protocol.h
++++ b/src/virtio/vtest/vtest_protocol.h
+@@ -82,6 +82,7 @@
+ #define VCMD_SYNC_WRITE 22
+ #define VCMD_SYNC_WAIT 23
+ #define VCMD_SUBMIT_CMD2 24
++#define VCMD_RESOURCE_IMPORT_DMABUF 39
+ #endif /* VIRGL_RENDERER_UNSTABLE_APIS */
+ 
+ #define VCMD_RES_CREATE_SIZE 10
+@@ -243,4 +244,9 @@ struct vcmd_submit_cmd2_batch {
+ 
+ #endif /* VIRGL_RENDERER_UNSTABLE_APIS */
+ 
++#define VCMD_RES_IMPORT_DMABUF_SIZE 3
++#define VCMD_RES_IMPORT_DMABUF_SIZE_LO 0
++#define VCMD_RES_IMPORT_DMABUF_SIZE_HI 1
++#define VCMD_RES_IMPORT_DMABUF_FLAGS 2
++
+ #endif /* VTEST_PROTOCOL */
+diff --git a/src/virtio/vulkan/vn_common.c b/src/virtio/vulkan/vn_common.c
+index 038cd130211..997baa6f3a9 100644
+--- a/src/virtio/vulkan/vn_common.c
++++ b/src/virtio/vulkan/vn_common.c
+@@ -223,10 +223,10 @@ vn_relax_get_profile(enum vn_relax_reason reason)
+        *   aborting after 895s
+        */
+       return (struct vn_relax_profile){
+-         .base_sleep_us = 160,
++         .base_sleep_us = 40,
+          .busy_wait_order = 4,
+-         .warn_order = 10,
+-         .abort_order = 14,
++         .warn_order = 12,
++         .abort_order = 16,
+       };
+    }
+ 
+diff --git a/src/virtio/vulkan/vn_renderer.h b/src/virtio/vulkan/vn_renderer.h
+index 05b790019e9..5bb0cd89092 100644
+--- a/src/virtio/vulkan/vn_renderer.h
++++ b/src/virtio/vulkan/vn_renderer.h
+@@ -1,3 +1,4 @@
++#include <unistd.h>
+ /*
+  * Copyright 2019 Google LLC
+  * SPDX-License-Identifier: MIT
+@@ -233,7 +234,7 @@ vn_renderer_create(struct vn_instance *instance,
+                    const VkAllocationCallbacks *alloc,
+                    struct vn_renderer **renderer)
+ {
+-   if (VN_DEBUG(VTEST)) {
++   if (VN_DEBUG(VTEST) || getenv("VTEST_SOCKET_NAME") || access("/dev/socket/virgl_test", F_OK) == 0) {
+       VkResult result = vn_renderer_create_vtest(instance, alloc, renderer);
+       if (result == VK_SUCCESS)
+          return VK_SUCCESS;
+diff --git a/src/virtio/vulkan/vn_renderer_vtest.c b/src/virtio/vulkan/vn_renderer_vtest.c
+index d932ea83aaa..e46f8188ee3 100644
+--- a/src/virtio/vulkan/vn_renderer_vtest.c
++++ b/src/virtio/vulkan/vn_renderer_vtest.c
+@@ -161,6 +161,64 @@ vtest_write(struct vtest *vtest, const void *buf, size_t size)
+    } while (size);
+ }
+ 
++
++static void
++vtest_send_fd(struct vtest *vtest, int fd)
++{
++   char cmsg_buf[CMSG_SPACE(sizeof(int))];
++   memset(cmsg_buf, 0, sizeof(cmsg_buf));
++   char dummy = 0;
++   struct msghdr msg = {
++      .msg_iov =
++         &(struct iovec){
++            .iov_base = &dummy,
++            .iov_len = sizeof(dummy),
++         },
++      .msg_iovlen = 1,
++      .msg_control = cmsg_buf,
++      .msg_controllen = sizeof(cmsg_buf),
++   };
++   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
++   cmsg->cmsg_level = SOL_SOCKET;
++   cmsg->cmsg_type = SCM_RIGHTS;
++   cmsg->cmsg_len = CMSG_LEN(sizeof(int));
++   memcpy(CMSG_DATA(cmsg), &fd, sizeof(int));
++
++   if (sendmsg(vtest->sock_fd, &msg, 0) < 0) {
++      vn_log(vtest->instance, "sendmsg fd=%d failed: %s", fd, strerror(errno));
++      abort();
++   }
++}
++
++static uint32_t
++vtest_vcmd_resource_import_dmabuf(struct vtest *vtest,
++                                  uint64_t size,
++                                  uint32_t blob_flags,
++                                  int fd)
++{
++   uint32_t vtest_hdr[VTEST_HDR_SIZE];
++   uint32_t req[VCMD_RES_IMPORT_DMABUF_SIZE];
++
++   vtest_hdr[VTEST_CMD_LEN] = ARRAY_SIZE(req);
++   vtest_hdr[VTEST_CMD_ID] = VCMD_RESOURCE_IMPORT_DMABUF;
++
++   req[VCMD_RES_IMPORT_DMABUF_SIZE_LO] = (uint32_t)size;
++   req[VCMD_RES_IMPORT_DMABUF_SIZE_HI] = (uint32_t)(size >> 32);
++   req[VCMD_RES_IMPORT_DMABUF_FLAGS] = blob_flags;
++
++   vtest_write(vtest, vtest_hdr, sizeof(vtest_hdr));
++   vtest_write(vtest, req, sizeof(req));
++   vtest_send_fd(vtest, fd);
++
++   vtest_read(vtest, vtest_hdr, sizeof(vtest_hdr));
++   assert(vtest_hdr[VTEST_CMD_LEN] == 1);
++   assert(vtest_hdr[VTEST_CMD_ID] == VCMD_RESOURCE_IMPORT_DMABUF);
++
++   uint32_t res_id = 0;
++   vtest_read(vtest, &res_id, sizeof(res_id));
++   return res_id;
++}
++
+ static void
+ vtest_vcmd_create_renderer(struct vtest *vtest, const char *name)
+ {
+@@ -776,6 +834,50 @@ vtest_bo_create_from_device_memory(
+    return VK_SUCCESS;
+ }
+ 
++
++static VkResult
++vtest_bo_create_from_dma_buf(struct vn_renderer *renderer,
++                             VkDeviceSize size,
++                             int fd,
++                             VkMemoryPropertyFlags flags,
++                             struct vn_renderer_bo **out_bo)
++{
++   struct vtest *vtest = (struct vtest *)renderer;
++   if (size == 0) {
++      off_t len = lseek(fd, 0, SEEK_END);
++      if (len <= 0)
++         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++      size = (VkDeviceSize)len;
++   }
++   const uint32_t blob_flags =
++      VCMD_BLOB_FLAG_SHAREABLE | vtest_bo_blob_flags(flags, 0);
++
++   mtx_lock(&vtest->sock_mutex);
++   uint32_t res_id = vtest_vcmd_resource_import_dmabuf(vtest, size, blob_flags, fd);
++   mtx_unlock(&vtest->sock_mutex);
++
++   if (!res_id)
++      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
++
++   int dup_fd = os_dupfd_cloexec(fd);
++   if (dup_fd < 0)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   struct vtest_bo *bo = util_sparse_array_get(&vtest->bo_array, res_id);
++   *bo = (struct vtest_bo){
++      .base = {
++         .refcount = VN_REFCOUNT_INIT(1),
++         .res_id = res_id,
++         .mmap_size = size,
++      },
++      .res_fd = dup_fd,
++      .blob_flags = blob_flags,
++   };
++
++   *out_bo = &bo->base;
++   return VK_SUCCESS;
++}
++
+ static void
+ vtest_shmem_destroy_now(struct vn_renderer *renderer,
+                         struct vn_renderer_shmem *_shmem)
+@@ -928,7 +1030,7 @@ vtest_init_renderer_info(struct vtest *vtest)
+    info->pci.vendor_id = VTEST_PCI_VENDOR_ID;
+    info->pci.device_id = VTEST_PCI_DEVICE_ID;
+ 
+-   info->has_dma_buf_import = false;
++   info->has_dma_buf_import = true;
+    info->has_external_sync = false;
+    info->has_implicit_fencing = false;
+ 
+@@ -1031,7 +1133,7 @@ vtest_init(struct vtest *vtest)
+ 
+    mtx_init(&vtest->sock_mutex, mtx_plain);
+    vtest->sock_fd = vtest_connect_socket(
+-      vtest->instance, socket_name ? socket_name : VTEST_DEFAULT_SOCKET_NAME);
++      vtest->instance, socket_name ? socket_name : "/dev/socket/virgl_test");
+    if (vtest->sock_fd < 0)
+       return VK_ERROR_INITIALIZATION_FAILED;
+ 
+@@ -1068,7 +1170,7 @@ vtest_init(struct vtest *vtest)
+ 
+    vtest->base.bo_ops.create_from_device_memory =
+       vtest_bo_create_from_device_memory;
+-   vtest->base.bo_ops.create_from_dma_buf = NULL;
++   vtest->base.bo_ops.create_from_dma_buf = vtest_bo_create_from_dma_buf;
+    vtest->base.bo_ops.destroy = vtest_bo_destroy;
+    vtest->base.bo_ops.export_dma_buf = vtest_bo_export_dma_buf;
+    vtest->base.bo_ops.map = vtest_bo_map;
